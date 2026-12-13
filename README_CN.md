@@ -113,6 +113,12 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 
 ---
 
+## 参与贡献
+
+非常欢迎社区贡献 Bug 修复、[`configs/venues.yaml`](configs/venues.yaml) 会议配置、预设论文目录更新、评估器适配与校准基准测试。提交 Pull Request 前请先阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)，了解 **Issue 先行规范**、**Fork 本地开发流**、**盲审与版权合规要求** 及 **PR 前必跑检查清单**。
+
+---
+
 ## 技术文档与开源协议
 
 | 文档 | 说明 |
@@ -121,5 +127,6 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 | [`RESULTS.md`](RESULTS.md) | 全部实验数据表格与 95% 置信区间 |
 | [`main_idea.md`](main_idea.md) | 项目核心动机与面向 AI 自主科研验证的愿景 |
 | [`DATA_SOURCES.md`](DATA_SOURCES.md) | 公开 OpenReview 与会议论文集重建指南 |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Issue 先行规范、开发流、盲审/版权规范与 PR 前检查清单 |
 
 代码基于 **MIT 协议**开源（[`LICENSE`](LICENSE)）。本仓库绝不分发任何受版权保护的论文全文。
