@@ -212,14 +212,14 @@ def extract_dossier(
         else None
     )
     use_vision = bool(eff_images)
-    n_imgs = len(eff_images) if eff_images else 0
-    # Content-hash neutralized text + image count so revised drafts never hit stale dossiers,
-    # while unchanged reference PDFs reuse cached dossiers across runs for ~3-5x faster turnaround.
+    # Blind slots and temporary paths change between runs. Hash the ordered masked
+    # images themselves so figure-only revisions cannot hit legacy "visN" entries.
+    image_hashes = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in (eff_images or [])]
     text_sha = hashlib.sha256(neutral_text.encode("utf-8")).hexdigest()[:16]
     cache_key = CheckpointStore.make_key(
         "dossier_v2",
         prompt_version,
-        f"vis{n_imgs}" if use_vision else "txt",
+        image_hashes or "txt",
         evaluator.provider,
         evaluator.model,
         text_sha,
