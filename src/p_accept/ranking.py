@@ -262,6 +262,7 @@ class ComparativeRankResult:
     candidate_rationales: list[str] = field(default_factory=list)
     ref_ordered_keys: list[str] = field(default_factory=list)
     ref_mean_ranks_overall: dict[str, float] = field(default_factory=dict)
+    ref_pl_thetas: dict[str, float] = field(default_factory=dict)
     champion_delta: float = 0.0
     veto_delta: float = 0.0
     total_prompt_tokens: int = 0
@@ -326,12 +327,18 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
     }
     all_ref_keys = list(results[0].ref_mean_ranks_overall.keys()) or list(results[0].ref_ordered_keys)
     ref_mean_ranks: dict[str, float] = {}
+    ref_pl_thetas: dict[str, float] = {}
     for rk in all_ref_keys:
         vals = [float(r.ref_mean_ranks_overall[rk]) for r in results if rk in r.ref_mean_ranks_overall]
         if vals:
             ref_mean_ranks[rk] = round(float(np.mean(vals)), 3)
+        t_vals = [float(r.ref_pl_thetas[rk]) for r in results if getattr(r, "ref_pl_thetas", None) and rk in r.ref_pl_thetas]
+        if t_vals:
+            ref_pl_thetas[rk] = round(float(np.mean(t_vals)), 6)
     if ref_mean_ranks:
         ref_ordered_keys = sorted(ref_mean_ranks.keys(), key=lambda k: ref_mean_ranks[k])
+    elif ref_pl_thetas:
+        ref_ordered_keys = sorted(ref_pl_thetas.keys(), key=lambda k: ref_pl_thetas[k], reverse=True)
     else:
         ref_ordered_keys = list(results[0].ref_ordered_keys)
 
@@ -356,6 +363,7 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         candidate_rationales=list(results[0].candidate_rationales),
         ref_ordered_keys=ref_ordered_keys,
         ref_mean_ranks_overall=ref_mean_ranks,
+        ref_pl_thetas=ref_pl_thetas,
         champion_delta=float(np.mean([r.champion_delta for r in results])),
         veto_delta=float(np.mean([r.veto_delta for r in results])),
         total_prompt_tokens=sum(r.total_prompt_tokens for r in results),
@@ -419,25 +427,49 @@ def fit_plackett_luce(
 def _sanitize_ranking_list(
     raw_list: Any,
     expected_ids: list[str],
+    *,
+    strict: bool = True,
 ) -> list[str]:
-    """Repair minor LLM ranking omissions/duplicates while preserving valid order."""
+    """Validate (and optionally repair minor issues in) a complete LLM ranking."""
     expected_set = set(expected_ids)
     seen: set[str] = set()
     cleaned: list[str] = []
     if isinstance(raw_list, list):
         for item in raw_list:
-            s = str(item).strip()
-            # Handle variants like "[Paper_01]" or "Paper 01"
-            s = s.strip("[]() ")
+            s = str(item).strip().strip("[]() ")
+            if s not in expected_set and s.replace(" ", "_") in expected_set:
+                s = s.replace(" ", "_")
             if s in expected_set and s not in seen:
                 cleaned.append(s)
                 seen.add(s)
-    # Append any missing IDs at the end (rare fallback)
+    if strict and len(cleaned) != len(expected_ids):
+        raise ValueError(
+            f"Invalid or incomplete ranking: expected all {len(expected_ids)} unique paper IDs, "
+            f"got {len(cleaned)} valid ID(s)."
+        )
     for eid in expected_ids:
         if eid not in seen:
             cleaned.append(eid)
             seen.add(eid)
     return cleaned
+
+
+def _validate_stage_b_fork_payload(parsed: Any, dim: str, expected_ids: list[str]) -> list[str]:
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Stage B '{dim}' fork response must be a JSON object.")
+    raw = parsed.get("ranking")
+    if raw is None and isinstance(parsed.get("rankings"), dict):
+        raw = parsed["rankings"].get(dim)
+    return _sanitize_ranking_list(raw, expected_ids, strict=True)
+
+
+def _validate_stage_b_joint_payload(
+    parsed: Any, active_dims: tuple[str, ...], expected_ids: list[str]
+) -> dict[str, list[str]]:
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("rankings"), dict):
+        raise ValueError("Stage B joint response must be a JSON object with a 'rankings' dictionary.")
+    rankings_obj = parsed["rankings"]
+    return {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
 
 
 def run_comparative_ranking(
@@ -534,12 +566,16 @@ def run_comparative_ranking(
             )
             cached = checkpoint.get(ck) if checkpoint is not None else None
             if cached is not None and isinstance(cached.get("parsed"), dict):
-                return (
-                    cached["parsed"],
-                    int(cached.get("prompt_tokens", 0)),
-                    int(cached.get("completion_tokens", 0)),
-                    float(cached.get("latency_s", 0.0)),
-                )
+                try:
+                    _validate_stage_b_fork_payload(cached["parsed"], dim, spec["anon_ids"])
+                    return (
+                        cached["parsed"],
+                        int(cached.get("prompt_tokens", 0)),
+                        int(cached.get("completion_tokens", 0)),
+                        float(cached.get("latency_s", 0.0)),
+                    )
+                except ValueError:
+                    pass
             if dim == "overall":
                 suffix = RANKING_FORK_OVERALL_SUFFIX.format(
                     n_papers=n_items,
@@ -566,17 +602,33 @@ def run_comparative_ranking(
                     record_template={
                         "perm_idx": spec["perm_idx"],
                         "dim": dim,
+                        "expected_ids": list(spec["anon_ids"]),
                         "model": f"{evaluator.provider}:{evaluator.model}",
                     },
                 )
                 return {}, 0, 0, 0.0
-            resp = evaluator.complete_json(
-                RANKING_FORK_SYSTEM_PROMPT,
-                user_prompt,
-                temperature=0.0,
-                max_tokens=max_tok,
-            )
-            parsed_res = resp.parsed or {}
+            last_val_err: Exception | None = None
+            resp = None
+            parsed_res: dict[str, Any] = {}
+            for _attempt in range(2):
+                resp = evaluator.complete_json(
+                    RANKING_FORK_SYSTEM_PROMPT,
+                    user_prompt,
+                    temperature=0.0,
+                    max_tokens=max_tok,
+                )
+                parsed_res = resp.parsed or {}
+                try:
+                    _validate_stage_b_fork_payload(parsed_res, dim, spec["anon_ids"])
+                    last_val_err = None
+                    break
+                except ValueError as exc:
+                    last_val_err = exc
+            if last_val_err is not None:
+                raise ValueError(
+                    f"Stage B '{dim}' fork failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
+                ) from last_val_err
+            assert resp is not None
             if checkpoint is not None:
                 checkpoint.put(
                     ck,
@@ -651,12 +703,16 @@ def run_comparative_ranking(
             ck = spec["cache_key"]
             cached = checkpoint.get(ck) if checkpoint is not None else None
             if cached is not None and isinstance(cached.get("parsed"), dict):
-                return (
-                    cached["parsed"],
-                    int(cached.get("prompt_tokens", 0)),
-                    int(cached.get("completion_tokens", 0)),
-                    float(cached.get("latency_s", 0.0)),
-                )
+                try:
+                    _validate_stage_b_joint_payload(cached["parsed"], active_dims, spec["anon_ids"])
+                    return (
+                        cached["parsed"],
+                        int(cached.get("prompt_tokens", 0)),
+                        int(cached.get("completion_tokens", 0)),
+                        float(cached.get("latency_s", 0.0)),
+                    )
+                except ValueError:
+                    pass
             user_prompt = usr_template.format(
                 n_papers=n_items,
                 id_list_str=", ".join(spec["anon_ids"]),
@@ -672,17 +728,34 @@ def run_comparative_ranking(
                     max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
                     record_template={
                         "perm_idx": spec["perm_idx"],
+                        "expected_ids": list(spec["anon_ids"]),
+                        "active_dims": list(active_dims),
                         "model": f"{evaluator.provider}:{evaluator.model}",
                     },
                 )
                 return {}, 0, 0, 0.0
-            resp = evaluator.complete_json(
-                sys_prompt,
-                user_prompt,
-                temperature=0.0,
-                max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
-            )
-            parsed_res = resp.parsed or {}
+            last_val_err: Exception | None = None
+            resp = None
+            parsed_res: dict[str, Any] = {}
+            for _attempt in range(2):
+                resp = evaluator.complete_json(
+                    sys_prompt,
+                    user_prompt,
+                    temperature=0.0,
+                    max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
+                )
+                parsed_res = resp.parsed or {}
+                try:
+                    _validate_stage_b_joint_payload(parsed_res, active_dims, spec["anon_ids"])
+                    last_val_err = None
+                    break
+                except ValueError as exc:
+                    last_val_err = exc
+            if last_val_err is not None:
+                raise ValueError(
+                    f"Stage B joint ranking failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
+                ) from last_val_err
+            assert resp is not None
             if checkpoint is not None:
                 checkpoint.put(
                     ck,
@@ -729,7 +802,7 @@ def run_comparative_ranking(
 
         rankings_obj = parsed.get("rankings") or {}
         for dim in active_dims:
-            cleaned_aids = _sanitize_ranking_list(rankings_obj.get(dim), anon_ids)
+            cleaned_aids = _sanitize_ranking_list(rankings_obj.get(dim), anon_ids, strict=True)
             idx_rank = [anon_to_idx[a] for a in cleaned_aids]
             dim_rankings_idx[dim].append(idx_rank)
             if dim == "overall":
@@ -785,6 +858,10 @@ def run_comparative_ranking(
         )
         for i in range(1, n_items)
     }
+    ref_pl_thetas = {
+        references[i - 1].paper_key: round(float(theta[i]), 6)
+        for i in range(1, n_items)
+    }
 
     # Peer-anchored Stage A champion & veto deltas (model-bias invariant)
     cand_champ = candidate.champion_score()
@@ -822,6 +899,7 @@ def run_comparative_ranking(
         candidate_rationales=cand_rationales,
         ref_ordered_keys=ref_ordered_keys,
         ref_mean_ranks_overall=ref_mean_ranks_overall,
+        ref_pl_thetas=ref_pl_thetas,
         champion_delta=champion_delta,
         veto_delta=veto_delta,
         total_prompt_tokens=total_pt,
@@ -1039,8 +1117,11 @@ def run_direct_pairwise_verification(
         ck = job["cache_key"]
         cached = checkpoint.get(ck) if checkpoint is not None else None
         if cached is not None and isinstance(cached.get("parsed"), dict):
-            _validate_duel(cached["parsed"])
-            return cached["parsed"], float(cached.get("latency_s", 0.0))
+            try:
+                _validate_duel(cached["parsed"])
+                return cached["parsed"], float(cached.get("latency_s", 0.0))
+            except ValueError:
+                pass
         text_a, text_b = (cand_ex, job["ref_ex"]) if job["cand_is_a"] else (job["ref_ex"], cand_ex)
         pw_prompt = PAIRWISE_USER_TEMPLATE.format(text_a=text_a, text_b=text_b)
         if getattr(evaluator, "is_host_subagent", False):
@@ -1057,14 +1138,26 @@ def run_direct_pairwise_verification(
                 },
             )
             return {}, 0.0
-        resp = evaluator.complete_json(
-            PAIRWISE_SYSTEM_PROMPT,
-            pw_prompt,
-            temperature=0.0,
-            max_tokens=1000,
-        )
-        parsed = resp.parsed or {}
-        _validate_duel(parsed)
+        last_pw_err: Exception | None = None
+        resp = None
+        parsed: dict[str, Any] = {}
+        for _attempt in range(2):
+            resp = evaluator.complete_json(
+                PAIRWISE_SYSTEM_PROMPT,
+                pw_prompt,
+                temperature=0.0,
+                max_tokens=1000,
+            )
+            parsed = resp.parsed or {}
+            try:
+                _validate_duel(parsed)
+                last_pw_err = None
+                break
+            except ValueError as exc:
+                last_pw_err = exc
+        if last_pw_err is not None:
+            raise last_pw_err
+        assert resp is not None
         lat = resp.latency_s
         if checkpoint is not None:
             checkpoint.put(

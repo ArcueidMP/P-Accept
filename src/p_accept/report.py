@@ -193,6 +193,7 @@ def format_report_markdown(
     if protocol_audit is not None:
         sources = format_peer_provenance(protocol_audit.get("provenance_counts") or {})
         source_note = f" · Peer sources {sources}" if sources else ""
+        sanity = protocol_audit.get("sanity_check") or {}
         if protocol_audit.get("compliant", True):
             sim_note = (
                 f" · mean topic similarity `{protocol_audit['mean_topic_similarity']:.3f}`"
@@ -215,6 +216,13 @@ def format_report_markdown(
                 [
                     f"> **[!] NON-STANDARD PROTOCOL OVERRIDE** — User-approved reason: *{reason}*",
                     f"> Deviations: {devs}{source_note}",
+                    "",
+                ]
+            )
+        if sanity.get("status") in {"warn", "fail"}:
+            lines.extend(
+                [
+                    f"> **[!] SANITY CHECK ({str(sanity['status']).upper()}):** {sanity.get('summary', '')}",
                     "",
                 ]
             )
@@ -252,10 +260,48 @@ def format_report_markdown(
             f"| **Signal Breakdown** | Listwise `{cal_pred['p_listwise']*100:.1f}%` · Direct Pairwise `{cal_pred['p_pairwise']*100:.1f}%` | "
             f"Fused with pairwise weight $\\alpha_{{pw}} = {cal_pred.get('alpha_pw', 0.35):.2f}$ |"
         )
+    sanity_blk = (protocol_audit or {}).get("sanity_check") or {}
+    align_blk = sanity_blk.get("alignment") or (protocol_audit or {}).get("peer_alignment") or {}
+    if sanity_blk or align_blk:
+        st_lbl = str(sanity_blk.get("status") or ("pass" if align_blk.get("available") else "insufficient_tiers")).upper()
+        if align_blk.get("available"):
+            conc = float(align_blk["concordance"])
+            s_d = float(align_blk["somers_d"])
+            tied = int(align_blk.get("tied_pairs") or 0)
+            pair_txt = (
+                f"{align_blk['concordant_pairs']}/{align_blk['n_pairs']}, {tied} ties"
+                if tied > 0
+                else f"{align_blk['concordant_pairs']}/{align_blk['n_pairs']} pairs"
+            )
+            exp_c = align_blk.get("expected_concordance")
+            exp_txt = f" · venue-noise expectation ~`{float(exp_c)*100:.0f}%`" if exp_c else ""
+            p_val = align_blk.get("p_value_lower") if st_lbl == "FAIL" else align_blk.get("p_value_upper")
+            p_txt = f" · perm `p={float(p_val):.3f}`" if p_val is not None else ""
+            tier_ranks = align_blk.get("tier_mean_ranks") or {}
+            ranks_txt = (
+                " (" + " · ".join(f"{t.title()} `#{r:.1f}`" for t, r in tier_ranks.items()) + ")"
+                if tier_ranks
+                else ""
+            )
+            lines.append(
+                f"| **Peer Alignment (Sanity Check)** | **{conc*100:.1f}%** (`D={s_d:+.2f}`, {pair_txt}) | "
+                f"Gate `{st_lbl}`{p_txt}{exp_txt}{ranks_txt} |"
+            )
+        else:
+            lines.append(
+                "| **Peer Alignment (Sanity Check)** | **N/A** (insufficient tier contrast) | "
+                f"Gate `{st_lbl}`: no contrasted peer tiers (unverified) |"
+            )
     if oral_comparison and oral_comparison.get("status") == "scored":
+        s2_align = (oral_comparison.get("sanity_check") or {}).get("alignment") or oral_comparison.get("peer_alignment") or {}
+        s2_al_note = (
+            f" · Stage 2 Peer Alignment `{float(s2_align['concordance'])*100:.0f}%` (`D={float(s2_align['somers_d']):+.2f}`)"
+            if s2_align.get("available")
+            else ""
+        )
         lines.append(
             f"| **Stage 2 Top-Tier Standing** | **{oral_summary(oral_comparison)}** | "
-            "Benchmarked in parallel against disjoint top-tier peers (does not recalibrate $P(\\text{Accept})$) |"
+            f"Benchmarked in parallel against disjoint top-tier peers (does not recalibrate $P(\\text{{Accept}})$){s2_al_note} |"
         )
 
     lines.extend(
@@ -417,6 +463,7 @@ def format_report_markdown(
             lines.append(f"{idx}. {rat}")
 
     if protocol_audit and protocol_audit.get("references"):
+        ref_ranks_map = getattr(rank_res, "ref_mean_ranks_overall", None) or {}
         lines.extend(
             [
                 "",
@@ -424,16 +471,20 @@ def format_report_markdown(
                 "",
                 "## Reference Pool & Protocol Receipt",
                 "",
-                "| # | Prior-Year Accepted Peer | Pages | Topic Sim | Source |",
-                "| :---: | :--- | :---: | :---: | :--- |",
+                "| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |",
+                "| :---: | :--- | :---: | :---: | :---: | :---: | :--- |",
             ]
         )
         for idx_r, ref_info in enumerate(protocol_audit["references"], start=1):
             r_title = str(ref_info.get("title") or ref_info.get("paper_id") or "—").replace("|", "/")
+            r_tier = str(ref_info.get("tier") or "—").title() if ref_info.get("tier") else "—"
+            r_pid = str(ref_info.get("paper_id") or "")
+            r_rank_val = ref_ranks_map.get(r_pid)
+            r_rank = f"`#{float(r_rank_val):.1f}`" if r_rank_val is not None else "—"
             r_pages = ref_info.get("pages") or "—"
             r_sim = float(ref_info.get("topic_similarity", 0.0))
             r_source = PEER_SOURCE_LABELS.get(ref_info.get("provenance"), PEER_SOURCE_LABELS["local_pdf"])[0]
-            lines.append(f"| {idx_r} | {r_title} | {r_pages} | `{r_sim:.3f}` | {r_source} |")
+            lines.append(f"| {idx_r} | {r_title} | {r_tier} | {r_rank} | {r_pages} | `{r_sim:.3f}` | {r_source} |")
 
     lines.extend(
         [

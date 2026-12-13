@@ -212,6 +212,43 @@ def _normalize_response_map(raw: Any) -> dict[str, Any]:
     raise ValueError("Responses JSON must be a dict keyed by cache_key/task_id or a list of {cache_key, response} objects.")
 
 
+def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> None:
+    """Validate stage-specific JSON response structure before persisting to CheckpointStore."""
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("Response must be a non-empty JSON object.")
+    stage = str(task.get("stage") or "").lower()
+    tpl = task.get("record_template") or {}
+    if stage == "stage_a":
+        return
+    if stage == "stage_b":
+        expected_ids = tpl.get("expected_ids")
+        dim = tpl.get("dim")
+        active_dims = tpl.get("active_dims")
+        if isinstance(expected_ids, list) and expected_ids:
+            from p_accept.ranking import _validate_stage_b_fork_payload, _validate_stage_b_joint_payload
+
+            if dim:
+                _validate_stage_b_fork_payload(parsed, str(dim), [str(x) for x in expected_ids])
+            elif isinstance(active_dims, list) and active_dims:
+                _validate_stage_b_joint_payload(
+                    parsed, tuple(str(d) for d in active_dims), [str(x) for x in expected_ids]
+                )
+        else:
+            raw_r = parsed.get("ranking") or parsed.get("rankings")
+            if not raw_r:
+                raise ValueError("Stage B response missing 'ranking' / 'rankings'.")
+    elif stage == "stage_c":
+        winner = str(parsed.get("winner") or "").strip().upper()
+        margin = parsed.get("margin_A_minus_B")
+        if (
+            winner not in ("A", "B")
+            or isinstance(margin, bool)
+            or margin not in (-3, -2, -1, 1, 2, 3)
+            or (margin > 0) != (winner == "A")
+        ):
+            raise ValueError("Stage C response has invalid 'winner' or inconsistent 'margin_A_minus_B'.")
+
+
 def submit_subagent_results(
     tasks_path: str | Path,
     responses_path: str | Path,
@@ -230,7 +267,7 @@ def submit_subagent_results(
     resp_raw = json.loads(Path(responses_path).read_text(encoding="utf-8"))
     resp_map = _normalize_response_map(resp_raw)
 
-    submitted = 0
+    staged_records: list[tuple[str, dict[str, Any]]] = []
     missing: list[str] = []
     for task in tasks:
         ck = str(task["cache_key"])
@@ -250,12 +287,18 @@ def submit_subagent_results(
         else:
             raise ValueError(f"Response for {tid} must be a JSON object or JSON string.")
 
+        try:
+            _validate_subagent_payload(task, parsed)
+        except ValueError as exc:
+            raise ValueError(f"Invalid response for {tid} ({ck}): {exc}") from exc
+
         result_field = str(task.get("result_field") or "parsed")
         record = dict(task.get("record_template") or {})
         record[result_field] = parsed
-        ckpt.put(ck, record)
-        submitted += 1
+        staged_records.append((ck, record))
 
     if missing:
         raise ValueError(f"Missing subagent responses for {len(missing)} task(s): {', '.join(missing[:5])}")
-    return submitted
+    for ck, record in staged_records:
+        ckpt.put(ck, record)
+    return len(staged_records)
