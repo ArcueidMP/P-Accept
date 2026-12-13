@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pymupdf
 import pytest
 
-from p_accept import presets
+from p_accept import cli, presets
 from p_accept.blind import RawPaper
 from p_accept.cli import main
 from p_accept.dossier import TechnicalDossier
@@ -176,6 +176,135 @@ class _ScriptedSanityEvaluator(BaseOfflineEvaluator):
             raw_text="{}",
             parsed={"ranking": ranked},
         )
+
+
+def _add_off_topic_peers(refs: Path, prefix: str, count: int) -> None:
+    for i in range(count):
+        with pymupdf.open() as doc:
+            for page in range(6):
+                doc.new_page().insert_text((72, 110), f"Orchid{i} habitat cultivation pollination botany plot{page}")
+            doc.save(refs / f"{prefix}{i}.pdf")
+
+
+@pytest.mark.parametrize("prefix, extra", [("a", 4), ("z", 4), ("z", 5), ("z", 6)])
+def test_stage1_receipt_only_audits_selected_peers(tmp_path, monkeypatch, prefix, extra):
+    """Spare PDFs must not change the selected topics, their scores or the relevance gate."""
+    draft, refs, provenance = _make_10_peer_pool(tmp_path)
+    expected = audit_reference_pool(
+        cli._load_candidate(draft), load_local_pdf_dir(refs), peer_provenance=provenance
+    )
+    _add_off_topic_peers(refs, prefix, extra)
+    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *args, **kwargs: [])
+    monkeypatch.setattr(cli, "create_evaluator", lambda spec: _ScriptedSanityEvaluator("test", "offline"))
+    out = tmp_path / "report.json"
+    rc = main([
+        "evaluate", "--candidate", str(draft), "--refs-dir", str(refs),
+        "--venue", "ICLR", "--year", "2026", "--model", "codex:gpt-6.2-sol",
+        "--no-cache", "--no-pdf", "--out", str(out),
+    ])
+    assert rc == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    receipt = report["protocol_audit"]
+    assert receipt["compliant"] and receipt["k_refs"] == 10
+    assert {r["paper_id"] for r in receipt["references"]} == set(report["ranking"]["ref_ordered_keys"])
+    assert {r["sha256_short"]: r["topic_similarity"] for r in receipt["references"]} == {
+        a.sha256_short: a.topic_similarity for a in expected.peer_audits
+    }
+    assert receipt["mean_topic_similarity"] == expected.mean_topic_similarity
+    assert receipt["min_topic_similarity"] == expected.min_topic_similarity
+    assert receipt["provenance_counts"] == {"official_proceedings": 10}
+
+
+def test_stage1_rejects_unrelated_peers_in_final_pool(tmp_path, monkeypatch, capsys):
+    draft, refs, _ = _make_10_peer_pool(tmp_path)
+    for i in range(5):
+        (refs / f"peer_{i:02d}.pdf").unlink()
+    _add_off_topic_peers(refs, "z", 8)
+    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *args, **kwargs: [])
+    rc = main([
+        "evaluate", "--candidate", str(draft), "--refs-dir", str(refs),
+        "--venue", "ICLR", "--year", "2026", "--model", "host:subagent",
+        "--subagent-dir", str(tmp_path / "tasks"), "--checkpoint", str(tmp_path / "cache.jsonl"),
+    ])
+    assert rc == 2
+    assert "5/10 peers below" in capsys.readouterr().err
+    assert not (tmp_path / "tasks").exists()
+
+
+def test_stage1_refills_after_self_matches_duplicates_and_short_pdfs(tmp_path):
+    draft, refs, _ = _make_10_peer_pool(tmp_path)
+    for i in range(6):
+        (refs / f"copy_{i}.pdf").write_bytes(draft.read_bytes())
+    (refs / "dup.pdf").write_bytes((refs / "peer_00.pdf").read_bytes())
+    _make_pdf(refs / "short.pdf", "CAND_TOK neural sparse attention quantization", n_pages=2)
+    pool = cli._load_stage1_pool(
+        cli._load_candidate(draft), refs, venue="ICLR", k=10,
+        ref_selection="topic_matched", seed=42, auto_fetched=False,
+    )
+    assert not pool.low_relevance
+    assert len(pool.valid_refs) == len(pool.peer_audits) == 10
+    assert len({p.sha256_short for p in pool.peer_audits}) == 10
+    assert all(p.pages == 6 and not p.paper_id.startswith("copy_") for p in pool.peer_audits)
+
+
+def test_stage1_replaces_self_match_detected_only_in_final_audit(tmp_path, monkeypatch):
+    # Refitting TF-IDF on 10 rather than 15 peers moves this revision across
+    # the existing 0.96 self-match cutoff. Keep a spare for that second check.
+    shared = "attention " * 14
+    draft = RawPaper("draft", "", shared + "draft")
+    revision = RawPaper("revision", "", shared + "revision")
+    refs = [revision] + [
+        RawPaper(f"peer{i}", "", f"attention model compression embedding technique variant{i}")
+        for i in range(14)
+    ]
+    assert not audit_reference_pool(draft, refs).rejected_self_matches
+    assert audit_reference_pool(draft, refs[:10]).rejected_self_matches
+    monkeypatch.setattr(cli, "iter_local_pdfs", lambda *args, **kwargs: iter(refs))
+    pool = cli._load_stage1_pool(
+        draft, tmp_path, venue="ICLR", k=10, ref_selection="topic_matched", seed=42, auto_fetched=False,
+    )
+    assert len(pool.valid_refs) == 10 and revision not in pool.valid_refs
+    assert pool == audit_reference_pool(draft, pool.valid_refs)
+
+
+def test_stage1_preserves_auto_source_priority(tmp_path):
+    draft, refs, _ = _make_10_peer_pool(tmp_path)
+    _make_pdf(refs / "local.pdf", "CAND_TOK neural sparse attention quantization benchmarks and proof.")
+
+    def selected(auto_fetched):
+        pool = cli._load_stage1_pool(
+            cli._load_candidate(draft), refs, venue="DAC", k=10,
+            ref_selection="topic_matched", seed=42, auto_fetched=auto_fetched,
+        )
+        return {r.paper_id for r in pool.valid_refs}
+
+    assert "local" in selected(False)
+    assert "local" not in selected(True)
+
+
+@pytest.mark.parametrize("total", [11, 16])
+def test_stage1_ties_are_independent_of_filenames(tmp_path, total):
+    """Exercise both the large-directory shortlist and the final K cutoff."""
+    candidate = RawPaper("draft", "", "transformer attention quantization throughput")
+    for i in range(total):
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((72, 110), "Transformer attention research")
+            for page in range(5):
+                doc.new_page().insert_text((72, 110), f"Study{i} attention evaluation benchmark result{page}")
+            doc.save(tmp_path / f"paper_{i:02d}.pdf")
+
+    def selected_hashes():
+        pool = cli._load_stage1_pool(
+            candidate, tmp_path, venue="ICLR", k=10,
+            ref_selection="topic_matched", seed=42, auto_fetched=False,
+        )
+        assert len(pool.valid_refs) == 10 and not pool.low_relevance
+        return [p.sha256_short for p in pool.peer_audits]
+
+    original = selected_hashes()
+    for i in range(total):
+        (tmp_path / f"paper_{i:02d}.pdf").rename(tmp_path / f"attention_{total - i:02d}.pdf")
+    assert selected_hashes() == original
 
 
 def test_model_capability_classifier_and_decorated_bypasses() -> None:

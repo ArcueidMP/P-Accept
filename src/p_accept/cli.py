@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ from p_accept.fetchers import (
     fetch_arxiv_references,
     fetch_openalex_references,
     fetch_venue_references,
+    iter_local_pdfs,
     load_local_pdf_dir,
     suggest_same_field_papers,
 )
@@ -73,6 +75,7 @@ from p_accept.presets import (
     list_presets,
     min_pages_for_venue,
     normalize_venue_name,
+    peer_source_priority,
     read_peer_provenance,
     search_preset_peers,
 )
@@ -87,6 +90,7 @@ from p_accept.ranking import (
 )
 from p_accept.protocol import (
     MIN_PEER_PAGES,
+    PoolAuditResult,
     STANDARD_MIN_K,
     audit_reference_pool,
     build_protocol_receipt,
@@ -848,6 +852,65 @@ def _run_stage2_oral_cohort(
     }
 
 
+def _load_stage1_pool(
+    candidate: RawPaper,
+    refs_dir: Path,
+    *,
+    venue: str,
+    k: int,
+    ref_selection: str,
+    seed: int,
+    auto_fetched: bool,
+) -> PoolAuditResult:
+    """Use spare papers for selection only, then audit the exact Stage 1 cohort."""
+    provenance = read_peer_provenance(refs_dir)
+    min_pages = min_pages_for_venue(venue) if auto_fetched else MIN_PEER_PAGES
+    query = f"{candidate.title}\n{candidate.abstract or candidate.raw_text[:2500]}".strip()
+
+    def audit(peers: list[RawPaper]) -> PoolAuditResult:
+        return audit_reference_pool(
+            candidate, peers, required_k=k, ref_selection=ref_selection,
+            min_pages=min_pages, peer_provenance=provenance,
+        )
+
+    # Start with the usual five spares. Parse more only if rejections exhaust them.
+    batch_size = k + 5
+    candidates = iter_local_pdfs(
+        refs_dir, venue=venue, initial_limit=batch_size, strategy=ref_selection, seed=seed,
+        candidate_text=query if ref_selection == "topic_matched" else "",
+        prefer_verified=auto_fetched, provenance=provenance,
+    )
+    shortlist = list(islice(candidates, batch_size))
+    pool = audit(shortlist)
+    if len(shortlist) <= k:
+        return pool
+    while len(pool.valid_refs) < k:
+        more = list(islice(candidates, len(shortlist)))
+        if not more:
+            return pool
+        shortlist.extend(more)
+        pool = audit(shortlist)
+
+    eligible = list(zip(pool.valid_refs, pool.peer_audits))
+    if ref_selection == "topic_matched":
+        eligible.sort(key=lambda pair: (
+            peer_source_priority(pair[1].provenance) if auto_fetched else 0,
+            -pair[1].topic_similarity,
+            pair[1].sha256_short,
+        ))
+
+    # TF-IDF depends on the corpus. Refit on K, replacing any newly detected
+    # near-identical copy of the candidate with the next eligible peer.
+    ranked = chain((paper for paper, _ in eligible), candidates)
+    pool = audit(list(islice(ranked, k)))
+    while len(pool.valid_refs) < k:
+        replacements = list(islice(ranked, k - len(pool.valid_refs)))
+        if not replacements:
+            break
+        pool = audit(pool.valid_refs + replacements)
+    return pool
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
     weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
@@ -889,7 +952,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     cand_path = Path(args.candidate)
     cand = _load_candidate(cand_path)
-    cand_query_text = f"{cand.title}\n{cand.abstract or cand.raw_text[:2500]}".strip()
     ref_selection = getattr(args, "ref_selection", "topic_matched")
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
     required_k = max(STANDARD_MIN_K, int(args.k)) if not override_reason else max(3, int(args.k))
@@ -922,33 +984,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
                 seed=args.seed,
             )
 
-    peer_provenance = read_peer_provenance(refs_dir)
-    # Load a small buffer when the local folder has >K papers so rejected duplicates/short PDFs don't underfill K
-    raw_refs = load_local_pdf_dir(
-        refs_dir,
-        venue=args.venue,
-        limit=max(required_k + 5, int(args.k) + 5),
-        candidate_text=cand_query_text if ref_selection == "topic_matched" else "",
-        strategy=ref_selection,
-        seed=args.seed,
-        prefer_verified=auto_fetched,
+    pool_audit = _load_stage1_pool(
+        cand, refs_dir, venue=args.venue, k=max(0, int(args.k)), ref_selection=ref_selection,
+        seed=args.seed, auto_fetched=auto_fetched,
     )
-    pool_audit = audit_reference_pool(
-        cand,
-        raw_refs,
-        required_k=required_k,
-        ref_selection=ref_selection,
-        min_pages=min_pages_for_venue(args.venue) if auto_fetched else MIN_PEER_PAGES,
-        peer_provenance=peer_provenance,
-    )
-    # Trim audited pool down to exact target K (preserving top topic-matched order)
-    target_k = int(args.k)
-    if len(pool_audit.valid_refs) > target_k:
-        pool_audit.valid_refs = pool_audit.valid_refs[:target_k]
-        pool_audit.peer_audits = pool_audit.peer_audits[:target_k]
-        sims_trimmed = [p.topic_similarity for p in pool_audit.peer_audits]
-        pool_audit.mean_topic_similarity = round(float(np.mean(sims_trimmed)), 4) if sims_trimmed else 0.0
-        pool_audit.min_topic_similarity = round(float(np.min(sims_trimmed)), 4) if sims_trimmed else 0.0
     refs = pool_audit.valid_refs
     enrich_peer_tiers_from_presets(
         pool_audit.peer_audits, args.venue, ref_year=prior_yr, target_year=args.year

@@ -60,7 +60,7 @@ _STUB = re.compile(
 )
 _ACCEPTANCE = re.compile(r"\b(?:camera ready|accepted (?:at|to|for|in)|to appear in|main track)\b")
 _NAMED_ACCEPTANCE = re.compile(r"\b(?:accepted (?:at|to|for|in)|to appear in|camera ready (?:for|at)) [a-z]")
-_PEER_SOURCES = {"official_proceedings", "arxiv_venue_verified", "arxiv_preprint"}
+_PEER_SOURCE_PRIORITY = {"official_proceedings": 0, "arxiv_venue_verified": 0, "arxiv_preprint": 1}
 _PEER_SIDECAR = "peer_provenance.json"
 _ATOM = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 _OPENREVIEW_HOSTS = ("openreview.net", "api2.openreview.net")
@@ -367,6 +367,11 @@ def is_valid_pdf(data: bytes, min_pages: int = 4) -> bool:
     return _pdf_page_count(data) >= min_pages
 
 
+def peer_source_priority(source: str) -> int:
+    """Prefer verified copies to preprints, then local PDFs of unknown provenance."""
+    return _PEER_SOURCE_PRIORITY.get(source, 2)
+
+
 def read_peer_provenance(directory: Path) -> dict[str, dict]:
     """Read source metadata keyed by PDF filename."""
     try:
@@ -478,7 +483,7 @@ def download_preset_peers(
         pages = 0
         identity = ("paper_id", "title", "venue", "year")
         if (
-            str(cached.get("provenance")) in _PEER_SOURCES and isinstance(cached.get("source_url"), str)
+            str(cached.get("provenance")) in _PEER_SOURCE_PRIORITY and isinstance(cached.get("source_url"), str)
             and cached["source_url"]
             and all(cached.get(key) == metadata[key] for key in identity)
         ):

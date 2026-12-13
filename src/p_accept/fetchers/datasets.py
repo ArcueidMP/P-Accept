@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import random
 import re
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +31,7 @@ from p_accept.presets import (
     min_pages_for_venue,
     normalize_venue_name,
     paper_identity_keys,
+    peer_source_priority,
     read_peer_provenance,
     resolve_arxiv_pdf_by_title,
     search_preset_peers,
@@ -485,15 +490,33 @@ def load_local_pdf_dir(
     prefer_verified: bool = False,
 ) -> list[RawPaper]:
     """Load up to `limit` PDFs from a local directory, selecting same-field peers when > limit PDFs exist."""
-    d = Path(pdf_dir)
-    all_pdfs = sorted(d.glob("*.pdf"))
-    provenance = read_peer_provenance(d)
-    priority = {"official_proceedings": 0, "arxiv_venue_verified": 0, "arxiv_preprint": 1}
+    papers = iter_local_pdfs(
+        Path(pdf_dir), venue=venue, year=year, initial_limit=limit, candidate_text=candidate_text,
+        strategy=strategy, seed=seed, prefer_verified=prefer_verified,
+        provenance=read_peer_provenance(Path(pdf_dir)),
+    )
+    return list(islice(papers, limit))
+
+
+def iter_local_pdfs(
+    directory: Path,
+    *,
+    venue: str,
+    year: int | None = None,
+    initial_limit: int,
+    candidate_text: str,
+    strategy: str,
+    seed: int,
+    prefer_verified: bool,
+    provenance: dict[str, dict],
+) -> Iterator[RawPaper]:
+    """Order a directory once and extract full text only as more peers are needed."""
+    all_pdfs = sorted(directory.glob("*.pdf"))
     preferences = {
-        path: (priority.get(str(provenance.get(path.name, {}).get("provenance")), 2) if prefer_verified else 0)
+        path: (peer_source_priority(str(provenance.get(path.name, {}).get("provenance"))) if prefer_verified else 0)
         for path in all_pdfs
     }
-    if len(all_pdfs) <= limit:
+    if len(all_pdfs) <= initial_limit:
         chosen_pdfs = all_pdfs
     elif strategy == "topic_matched" and candidate_text.strip():
         # Fast Page-0 + abstract scan to select the closest same-field papers without blinding all 400 PDFs
@@ -503,25 +526,38 @@ def load_local_pdf_dir(
         for p in all_pdfs:
             try:
                 with pymupdf.open(str(p)) as doc:
-                    snip = (doc[0].get_text("text")[:2500] if len(doc) > 0 else "") + " " + p.stem.replace("_", " ")
-            except Exception:
-                snip = p.stem.replace("_", " ")
-            snippets.append(snip)
+                    snip = doc[0].get_text("text")[:2500] if len(doc) else ""
+            except (OSError, RuntimeError, ValueError):
+                snip = ""
+            title = provenance.get(p.name, {}).get("title") or ""
+            snippets.append(f"{title} {snip}".strip())
         try:
             vec = TfidfVectorizer(max_features=5000, stop_words="english")
             mat = vec.fit_transform([candidate_text[:4000]] + snippets)
             sims = (mat[0] @ mat[1:].T).toarray().ravel()
-            top_idx = sorted(range(len(all_pdfs)), key=lambda i: (preferences[all_pdfs[i]], -sims[i]))[:limit]
-            chosen_pdfs = [all_pdfs[int(i)] for i in top_idx]
-        except Exception:
-            rng = random.Random(seed)
-            chosen_pdfs = sorted(rng.sample(all_pdfs, len(all_pdfs) if provenance else limit), key=preferences.__getitem__)[:limit]
+        except ValueError:  # Empty TF-IDF vocabulary
+            sims = np.zeros(len(all_pdfs))
+
+        # Keep the shortlist independent of filenames, even for identical cover pages.
+        counts = Counter(snippets)
+
+        def topic_key(i: int) -> tuple[int, float, str, bytes]:
+            path, text = all_pdfs[i], snippets[i]
+            digest = hashlib.sha256(path.read_bytes()).digest() if counts[text] > 1 else b""
+            return preferences[path], -sims[i], text, digest
+
+        chosen_pdfs = [all_pdfs[i] for i in sorted(range(len(all_pdfs)), key=topic_key)]
     else:
         rng = random.Random(seed)
-        chosen_pdfs = sorted(rng.sample(all_pdfs, len(all_pdfs) if provenance else limit), key=preferences.__getitem__)[:limit]
+        # Keep the original seeded sample, then provide unused files as replacements.
+        chosen_pdfs = rng.sample(all_pdfs, len(all_pdfs) if provenance else initial_limit)
+        if len(chosen_pdfs) < len(all_pdfs):
+            chosen = set(chosen_pdfs)
+            remaining = [p for p in all_pdfs if p not in chosen]
+            rng.shuffle(remaining)
+            chosen_pdfs.extend(remaining)
 
     chosen_pdfs.sort(key=preferences.__getitem__)
-    papers: list[RawPaper] = []
     for p in chosen_pdfs:
         rp = blind_pdf_file(p, paper_id=p.stem, venue=venue, year=year, label="reference")
         prov_entry = provenance.get(p.name, {})
@@ -532,8 +568,7 @@ def load_local_pdf_dir(
                 rp.metadata["award_name"] = str(prov_entry["award_name"]).strip()
             if prov_entry.get("title") and not rp.title:
                 rp.title = str(prov_entry["title"]).strip()
-        papers.append(rp)
-    return papers
+        yield rp
 
 
 def _save_sourced_pdf(dest: Path, source: dict, provenance: dict, *, timeout: int = 30) -> bool:
