@@ -401,6 +401,55 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         )
 
 
+def test_vision_cache_tracks_ordered_image_contents_across_blind_slots(tmp_path: Path) -> None:
+    ev = _ScriptedEnsembleEval("test", "vision", supports_vision=True, cand_wins=True)
+    cache = tmp_path / "cache.jsonl"
+    first = _make_dummy_image(tmp_path / "page_m1.jpg", b"chart-A")
+    second = _make_dummy_image(tmp_path / "page_m2.jpg", b"chart-B")
+
+    def review(slot: str, images: list[Path]) -> None:
+        result = extract_dossier(
+            "draft",
+            f"# [{slot}]\n\nSame text.",
+            ev,
+            checkpoint=CheckpointStore(cache),
+            prompt_version="v3_full_veto",
+            image_paths=images,
+        )
+        assert result.vision_used
+
+    review("Paper_01", [first, second])
+    moved = _make_dummy_image(tmp_path / "another.jpg", first.read_bytes())
+    review("Paper_09", [moved, second])
+    assert len(ev.stage_a_images) == 1  # Same evidence in a different anonymous slot.
+
+    second.write_bytes(b"chart-C")
+    review("Paper_09", [moved, second])
+    assert len(ev.stage_a_images) == 2  # Only the figure changed, even its byte length is unchanged.
+    review("Paper_09", [second, moved])
+    assert len(ev.stage_a_images) == 3  # The order seen by the evaluator matters.
+
+
+def test_vision_cache_ignores_legacy_image_counts_but_reuses_text(tmp_path: Path) -> None:
+    import hashlib
+
+    ev = _ScriptedEnsembleEval("test", "vision", supports_vision=True, cand_wins=True)
+    cache = CheckpointStore(tmp_path / "cache.jsonl")
+    text = "# [Manuscript]\n\nSame text."
+    version = "v3_full_veto"
+    text_sha = hashlib.sha256(text.encode()).hexdigest()[:16]
+    for mode in ("vis1", "txt"):
+        key = CheckpointStore.make_key("dossier_v2", version, mode, ev.provider, ev.model, text_sha)
+        cache.put(key, {"dossier": {"research_area": mode}, "vision_used": mode != "txt"})
+
+    img = _make_dummy_image(tmp_path / "page_m1.jpg")
+    visual = extract_dossier("draft", text, ev, checkpoint=cache, prompt_version=version, image_paths=[img])
+    assert visual.dossier["research_area"] == "ML Systems"
+    text_only = extract_dossier("draft", text, ev, checkpoint=cache, prompt_version=version)
+    assert text_only.dossier["research_area"] == "txt"
+    assert ev.stage_a_images == [[img]]
+
+
 def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monkeypatch) -> None:
     import p_accept.cli as cli_mod
     import p_accept.oral as oral_mod
