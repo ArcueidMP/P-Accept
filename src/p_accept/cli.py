@@ -1434,12 +1434,8 @@ def cmd_wizard(args: argparse.Namespace) -> int:
     year = int(year_s) if year_s.isdigit() else None
     ref_choice = input("4. Reference source — [A]uto-fetch from arXiv or [L]ocal PDF folder? (A/l, default: A): ").strip().lower()
 
-    if not ref_choice.startswith("l"):
-        prior_yr = (year - 1) if year else 2025
-        refs_dir = Path(f"./refs_{venue}_{prior_yr}")
-        print(f"Auto-fetching 10 prior-year accepted papers for {venue} {prior_yr} via presets, OpenAlex, or arXiv into {refs_dir}...")
-        fetch_venue_references(venue=venue, year=prior_yr, out_dir=refs_dir, count=10)
-    else:
+    refs_dir: Path | None = None  # None lets `evaluate` fetch peers that match the candidate's topic
+    if ref_choice.startswith("l"):
         refs_s = input("   Path to local folder of prior-year accepted PDFs: ").strip()
         refs_dir = Path(refs_s)
 
@@ -1449,7 +1445,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
 
     ns = argparse.Namespace(
         candidate=cand,
-        refs_dir=str(refs_dir),
+        refs_dir=str(refs_dir) if refs_dir else None,
         venue=venue,
         year=year,
         accept_rate=None,
