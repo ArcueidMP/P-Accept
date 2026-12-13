@@ -102,7 +102,10 @@ def order_margins(duel: dict[str, Any]) -> str:
     """Both signed margins in the draft's frame (draft first / draft second)."""
     if "margin_cand_first" not in duel or "margin_ref_first" not in duel:
         return "—"
-    return f"{duel['margin_cand_first']:+.0f} / {duel['margin_ref_first']:+.0f}"
+    def _fmt(v: Any) -> str:
+        num = float(v)
+        return f"{num:+.0f}" if abs(num - round(num)) < 1e-6 else f"{num:+.1f}"
+    return f"{_fmt(duel['margin_cand_first'])} / {_fmt(duel['margin_ref_first'])}"
 
 
 def format_report_markdown(

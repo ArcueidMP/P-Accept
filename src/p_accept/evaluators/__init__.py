@@ -10,6 +10,8 @@ from p_accept.evaluators.openai_compat import OpenAICompatOfflineEvaluator
 class CachedOfflineEvaluator(BaseOfflineEvaluator):
     """Read-only evaluator backed by precomputed strict-offline workflow checkpoints (e.g., Antigravity Gemini)."""
 
+    supports_vision: bool = True
+
     def __init__(self, provider: str, model: str) -> None:
         self.provider = provider
         self.model = model

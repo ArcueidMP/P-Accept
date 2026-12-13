@@ -32,8 +32,12 @@ from p_accept.calibration import (
     classify_positioning,
     predict_fused_with_ci,
 )
-from p_accept.dossier import TechnicalDossier, extract_dossier
-from p_accept.evaluators import CheckpointStore, create_evaluator
+from p_accept.dossier import (
+    TechnicalDossier,
+    aggregate_stage_a_veto_and_champion,
+    extract_dossier,
+)
+from p_accept.evaluators import BaseOfflineEvaluator, CheckpointStore, create_evaluator
 from p_accept.fetchers import (
     extract_candidate_topic_query,
     fetch_arxiv_references,
@@ -67,6 +71,8 @@ from p_accept.ranking import (
     DIMENSIONS,
     DIMENSIONS_V2,
     DirectPairwiseResult,
+    aggregate_pairwise_results,
+    aggregate_rank_results,
     run_comparative_ranking,
     run_direct_pairwise_verification,
 )
@@ -321,18 +327,22 @@ def _run_single_model_stages(
     workers: int,
     ckpt: CheckpointStore | None,
     independent_dims: bool = True,
+    evaluator: BaseOfflineEvaluator | None = None,
 ) -> tuple[TechnicalDossier, Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
-    evaluator = create_evaluator(model_spec)
-    all_jobs: list[tuple[str, str, list[str] | None]] = [(cand.paper_id, cand_blind_text, cand_imgs)]
+    ev = evaluator if evaluator is not None else create_evaluator(model_spec)
+    ev_vision = bool(getattr(ev, "supports_vision", True))
+    all_jobs: list[tuple[str, str, list[str] | None]] = [
+        (cand.paper_id, cand_blind_text, cand_imgs if ev_vision else None)
+    ]
     for r, r_txt, r_imgs in zip(refs, ref_blind_texts, ref_imgs_list):
-        all_jobs.append((r.paper_id, r_txt, r_imgs))
+        all_jobs.append((r.paper_id, r_txt, r_imgs if ev_vision else None))
 
     dossiers_by_id: dict[str, TechnicalDossier] = {}
     if workers <= 1:
         for pid, txt, imgs in all_jobs:
             dossiers_by_id[pid] = extract_dossier(
-                pid, txt, evaluator, checkpoint=ckpt, prompt_version=prompt_ver, image_paths=imgs
+                pid, txt, ev, checkpoint=ckpt, prompt_version=prompt_ver, image_paths=imgs
             )
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -341,7 +351,7 @@ def _run_single_model_stages(
                     extract_dossier,
                     pid,
                     txt,
-                    evaluator,
+                    ev,
                     checkpoint=ckpt,
                     prompt_version=prompt_ver,
                     image_paths=imgs,
@@ -357,7 +367,7 @@ def _run_single_model_stages(
     rank_res = run_comparative_ranking(
         cand_dossier,
         ref_dossiers,
-        evaluator,
+        ev,
         n_permutations=permutations,
         seed=seed,
         checkpoint=ckpt,
@@ -399,7 +409,19 @@ def _run_blind_cohort_pipeline(
     _rng_blind = _secrets.SystemRandom()
     _rng_blind.shuffle(all_raw_items)
 
-    eff_vision = use_vision and cand_path.suffix.lower() == ".pdf"
+    evaluators_by_spec: dict[str, BaseOfflineEvaluator] = {}
+    for m_spec in models_to_run:
+        if m_spec not in evaluators_by_spec:
+            evaluators_by_spec[m_spec] = create_evaluator(m_spec)
+
+    want_vision = use_vision and cand_path.suffix.lower() == ".pdf"
+    eff_vision = want_vision and any(
+        getattr(ev, "supports_vision", True) for ev in evaluators_by_spec.values()
+    )
+    if want_vision and not eff_vision:
+        print(
+            f"{stage_prefix}[0.5/4] Vision disabled automatically: selected evaluator(s) do not support image inputs."
+        )
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
         refs, max_body_chars=max_chars, max_montages=3
     )
@@ -460,36 +482,41 @@ def _run_blind_cohort_pipeline(
                 workers=workers,
                 ckpt=ckpt,
                 independent_dims=use_indep,
+                evaluator=evaluators_by_spec[m_spec],
             )
             per_model_results.append((m_spec, c_dos, r_res))
 
     primary_dossier = per_model_results[0][1]
-    primary_rank = per_model_results[0][2]
+    ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
-        anchors = _select_pairwise_anchors(primary_rank.ref_ordered_keys, ref_blind_map, n_anchors=3)
+        anchors = _select_pairwise_anchors(ensemble_rank.ref_ordered_keys, ref_blind_map, n_anchors=3)
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
         print(
             f"{stage_prefix}[3/4] Running Stage C parallel direct Advocate+Skeptic pairwise verification "
-            f"({len(anchors)} anchors, {duel_mode}, workers={workers})..."
+            f"({len(anchors)} anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
         )
-        primary_eval = create_evaluator(primary_model)
-        pairwise_res = run_direct_pairwise_verification(
-            cand.paper_id,
-            cand_blind_text,
-            anchors,
-            primary_eval,
-            seed=seed,
-            checkpoint=ckpt,
-            bidirectional=use_bidir,
-            workers=workers,
-            strict=strict_pairwise,
-        )
+        pw_results: list[DirectPairwiseResult] = []
+        for m_spec in models_to_run:
+            pw_results.append(
+                run_direct_pairwise_verification(
+                    cand.paper_id,
+                    cand_blind_text,
+                    anchors,
+                    evaluators_by_spec[m_spec],
+                    seed=seed,
+                    checkpoint=ckpt,
+                    bidirectional=use_bidir,
+                    workers=workers,
+                    strict=strict_pairwise,
+                )
+            )
+        pairwise_res = aggregate_pairwise_results(pw_results)
     else:
         print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise or v1 pipeline).")
 
-    return primary_dossier, primary_rank, per_model_results, pairwise_res
+    return primary_dossier, ensemble_rank, per_model_results, pairwise_res
 
 
 def _run_stage2_oral_cohort(
@@ -572,12 +599,12 @@ def _run_stage2_oral_cohort(
         cohort_tier, label_en, label_zh = cohort_tier_summary([r.label for r in oral_refs])
         mix_en = format_basket_mix(tier_counts, zh=False)
         mix_zh = format_basket_mix(tier_counts, zh=True)
-        _, oral_rank, _, oral_pw = _run_blind_cohort_pipeline(
+        _, oral_rank, oral_per_model, oral_pw = _run_blind_cohort_pipeline(
             cand=cand,
             cand_path=cand_path,
             refs=oral_refs,
             venue=f"{args.venue} {label_en}",
-            models_to_run=models_to_run[:1],
+            models_to_run=models_to_run,
             primary_model=args.model,
             use_v2=use_v2,
             prompt_ver=prompt_ver,
@@ -644,6 +671,7 @@ def _run_stage2_oral_cohort(
         "overall_mean_rank": round(overall_rank, 3),
         "standing": standing,
         "ranking": oral_rank.to_dict(),
+        **({"ensemble_rankings": [r.to_dict() for _, _, r in oral_per_model]} if len(oral_per_model) > 1 else {}),
         "pairwise": oral_pw.to_dict() if oral_pw is not None else None,
         "references": [
             {
@@ -883,20 +911,26 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             seed=args.seed,
         )
 
-    # Apply Stage A forensic veto consistency guard to positioning tier
+    # Apply Stage A forensic veto consistency guard (aggregated across ensemble when present)
     eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
     eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
+    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion([d for _, d, _ in per_model_results])
     cal_pred["positioning"] = classify_positioning(
         cal_pred["p_accept"],
         pi_v,
-        fatal_flaw_severity=primary_dossier.dossier.get("fatal_flaw_severity"),
-        champion_strength=primary_dossier.dossier.get("champion_strength"),
+        fatal_flaw_severity=agg_flaw,
+        champion_strength=agg_champ,
         p_single_shot=cal_pred.get("p_single_shot"),
         venue_noise_ratio=eff_v,
         venue_n_reviewers=eff_m,
         ai_noise_var=cal.ai_noise_var,
     )
 
+    actual_vision_used = bool(
+        use_vision
+        and cand_path.suffix.lower() == ".pdf"
+        and any(getattr(d, "vision_used", False) for _, d, _ in per_model_results)
+    )
     protocol_receipt = build_protocol_receipt(
         deviations=arg_deviations,
         override_reason=override_reason or None,
@@ -906,7 +940,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         ref_selection=ref_selection,
         ref_source="auto_openalex_arxiv" if auto_fetched else f"local:{refs_dir.name}",
         ref_year=prior_yr,
-        vision=use_vision,
+        vision=actual_vision_used,
         independent_dims=use_indep,
         pairwise=pairwise_res is not None,
         bidirectional_pairwise=bool(pairwise_res is not None and not getattr(args, "no_swap_pairwise", False)),

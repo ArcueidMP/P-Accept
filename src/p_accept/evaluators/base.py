@@ -123,6 +123,7 @@ class BaseOfflineEvaluator(ABC):
 
     provider: str = "unknown"
     model: str = "unknown"
+    supports_vision: bool = False
 
     @abstractmethod
     def complete_json(

@@ -8,6 +8,7 @@ Guarantees offline isolation during inference by:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -73,6 +74,19 @@ def _resolve_api_key(provider: str, api_key: str | None = None) -> str:
 class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
     """Pure chat-completion evaluator with zero tools and web search disabled."""
 
+    supports_vision: bool = True
+
+    @staticmethod
+    def _guess_image_mime(path: Path) -> str:
+        ext = path.suffix.lower()
+        return {
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+        }.get(ext, "image/jpeg")
+
     def __init__(
         self,
         model: str,
@@ -121,14 +135,35 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
         retries: int = 3,
     ) -> EvalResponse:
         last_err: Exception | None = None
+        valid_imgs = [Path(p) for p in (image_paths or []) if Path(p).exists()]
+        send_images = bool(valid_imgs and self.supports_vision)
         for attempt in range(retries):
             t0 = time.perf_counter()
             try:
+                if send_images and valid_imgs:
+                    user_content: str | list[dict[str, Any]] = [
+                        {"type": "text", "text": user_prompt},
+                        *[
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": (
+                                        f"data:{self._guess_image_mime(img_p)};base64,"
+                                        f"{base64.b64encode(img_p.read_bytes()).decode('ascii')}"
+                                    )
+                                },
+                            }
+                            for img_p in valid_imgs
+                        ],
+                    ]
+                else:
+                    user_content = user_prompt
+
                 kwargs: dict[str, Any] = {
                     "model": self.model,
                     "messages": [
                         {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
+                        {"role": "user", "content": user_content},
                     ],
                     "max_tokens": max_tokens,
                 }
@@ -172,6 +207,7 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                     completion_tokens=ct,
                     latency_s=round(latency, 3),
                     offline_verified=True,
+                    metadata={"vision_used": bool(send_images and valid_imgs)},
                 )
             except Exception as exc:
                 last_err = exc
@@ -179,6 +215,11 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                 err_str = str(exc).lower()
                 if "response_format" in err_str or "json_object" in err_str:
                     self.use_response_format = False
+                if send_images and any(
+                    tok in err_str for tok in ("image", "vision", "multimodal", "content type")
+                ):
+                    send_images = False
+                    self.supports_vision = False
                 if "reasoning" in err_str and attempt == 0:
                     self.reasoning_effort = None
                 sleep_s = min(2.0 ** (attempt + 1), 15.0)
