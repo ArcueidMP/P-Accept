@@ -34,7 +34,7 @@ exec "${P_ACCEPT_BIN}" evaluate \
   --candidate "${CANDIDATE}" \
   --refs-dir "${REFS_DIR}" \
   --venue "${VENUE}" \
-  "${EXTRA_ARGS[@]}" \
+  ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
   --k 10 \
   --permutations 3 \
   --model "${MODEL}" \
