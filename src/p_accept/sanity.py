@@ -382,7 +382,8 @@ def _tier_permutation_pvalues(ords: list[int], scores: list[float], obs_conc: fl
             ge_cnt += 1
         if c_val <= obs_conc + 1e-12:
             le_cnt += 1
-    return round(ge_cnt / n_mc, 4), round(le_cnt / n_mc, 4)
+    # Count the observed labelling as one of the permutations, so a Monte Carlo p-value is never 0.
+    return round((ge_cnt + 1) / (n_mc + 1), 4), round((le_cnt + 1) / (n_mc + 1), 4)
 
 
 def compute_peer_alignment(
