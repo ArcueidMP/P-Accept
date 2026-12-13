@@ -13,6 +13,7 @@ from PIL import Image
 
 from p_accept.blind import (
     RawPaper,
+    _strip_terminal_sections,
     audit_blinding,
     blind_paper,
     blind_pdf_file,
@@ -211,3 +212,26 @@ def test_all_26_real_architecture_best_papers_pass_strict_blinding() -> None:
             assert bp.char_count >= 2500, f"{ap['id']} extracted too little text ({bp.char_count} chars)"
             checked += 1
     assert checked == 26, f"Expected 26 verified Best Papers, checked {checked}"
+
+
+def test_wrapped_lowercase_references_line_is_not_a_section_header() -> None:
+    """A sentence wrapped so that "references." sits alone on a line must not truncate the body."""
+    intro = "1. Introduction\n" + "We study few-shot detection with a handful of normal images. " * 40
+    setup = (
+        "4.1. Setup\nFor each seed all detectors share the same\nreferences.\n"
+        "Evaluation Metrics. We report AUROC.\n"
+    )
+    results = "4.2. Results\n" + "Table 1 shows consistent gains over every baseline. " * 30
+    body = intro + setup + results + "\nReferences\n[1] A. Author. Some paper. 2024.\n"
+    stripped = _strip_terminal_sections(body)
+    assert "Evaluation Metrics" in stripped
+    assert "Table 1 shows consistent gains" in stripped
+    assert "[1] A. Author" not in stripped
+
+
+@pytest.mark.parametrize("header", ["References", "REFERENCES", "5. References", "Appendix", "Acknowledgments"])
+def test_capitalized_terminal_headers_are_still_stripped(header: str) -> None:
+    body = "1. Introduction\n" + "Main text of the paper. " * 60 + f"\n{header}\n" + "Tail material that must be removed.\n"
+    stripped = _strip_terminal_sections(body)
+    assert "Main text of the paper." in stripped
+    assert "Tail material that must be removed." not in stripped

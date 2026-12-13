@@ -468,6 +468,10 @@ def _strip_terminal_sections(text: str) -> str:
     min_pos = int(0.20 * len(text))
     earliest = len(text)
     for match in _TERMINAL_SECTION_RE.finditer(text):
+        # Section headers start with a capital letter. A sentence that wraps so that a lowercase
+        # "references." or "appendix." lands alone on a line is body text, not a section header.
+        if match.group("header")[:1].islower():
+            continue
         if match.start("header") >= min_pos:
             earliest = match.start()
             break
