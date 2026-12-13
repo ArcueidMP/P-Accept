@@ -269,6 +269,7 @@ def build_protocol_receipt(
     noise_scaling: bool,
     blinding_audit_passed: bool,
     pool_audit: PoolAuditResult | None = None,
+    offline_isolation_mode: str = "hard_sandbox",
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
     all_devs = list(deviations)
@@ -298,6 +299,7 @@ def build_protocol_receipt(
         "noise_scaling": bool(noise_scaling),
         "blinding_audit_passed": bool(blinding_audit_passed),
         "offline_isolated": True,
+        "offline_isolation_mode": offline_isolation_mode,
         "mean_topic_similarity": pool_audit.mean_topic_similarity if pool_audit else None,
         "min_topic_similarity": pool_audit.min_topic_similarity if pool_audit else None,
         "references": [peer.to_dict() for peer in peers],

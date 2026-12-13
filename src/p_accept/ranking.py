@@ -17,6 +17,7 @@ import numpy as np
 from p_accept.blind import _strip_terminal_sections
 from p_accept.dossier import TechnicalDossier
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
+from p_accept.evaluators.subagent import SubagentTasksPending
 
 DIMENSIONS: tuple[str, ...] = (
     "novelty",
@@ -554,6 +555,21 @@ def run_comparative_ranking(
                 )
                 max_tok = 400
             user_prompt = spec["shared_prefix"] + suffix
+            if getattr(evaluator, "is_host_subagent", False):
+                evaluator.queue_task(
+                    cache_key=ck,
+                    stage="stage_b",
+                    result_field="parsed",
+                    system_prompt=RANKING_FORK_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    max_tokens=max_tok,
+                    record_template={
+                        "perm_idx": spec["perm_idx"],
+                        "dim": dim,
+                        "model": f"{evaluator.provider}:{evaluator.model}",
+                    },
+                )
+                return {}, 0, 0, 0.0
             resp = evaluator.complete_json(
                 RANKING_FORK_SYSTEM_PROMPT,
                 user_prompt,
@@ -583,17 +599,30 @@ def run_comparative_ranking(
         fanout_tasks = [(s, d) for s in perm_specs for d in other_dims]
 
         max_w = max(1, int(workers))
-        if max_w > 1 and len(warmup_tasks) > 1:
-            with ThreadPoolExecutor(max_workers=min(max_w, len(warmup_tasks))) as ex:
-                warmup_out = list(ex.map(_run_dim_fork, warmup_tasks))
-        else:
-            warmup_out = [_run_dim_fork(t) for t in warmup_tasks]
+        if getattr(evaluator, "supports_kv_cache", True):
+            if max_w > 1 and len(warmup_tasks) > 1:
+                with ThreadPoolExecutor(max_workers=min(max_w, len(warmup_tasks))) as ex:
+                    warmup_out = list(ex.map(_run_dim_fork, warmup_tasks))
+            else:
+                warmup_out = [_run_dim_fork(t) for t in warmup_tasks]
 
-        if max_w > 1 and len(fanout_tasks) > 1:
-            with ThreadPoolExecutor(max_workers=min(max_w, len(fanout_tasks))) as ex:
-                fanout_out = list(ex.map(_run_dim_fork, fanout_tasks))
+            if max_w > 1 and len(fanout_tasks) > 1:
+                with ThreadPoolExecutor(max_workers=min(max_w, len(fanout_tasks))) as ex:
+                    fanout_out = list(ex.map(_run_dim_fork, fanout_tasks))
+            else:
+                fanout_out = [_run_dim_fork(t) for t in fanout_tasks]
         else:
-            fanout_out = [_run_dim_fork(t) for t in fanout_tasks]
+            all_fork_tasks = warmup_tasks + fanout_tasks
+            if max_w > 1 and len(all_fork_tasks) > 1:
+                with ThreadPoolExecutor(max_workers=min(max_w, len(all_fork_tasks))) as ex:
+                    all_out = list(ex.map(_run_dim_fork, all_fork_tasks))
+            else:
+                all_out = [_run_dim_fork(t) for t in all_fork_tasks]
+            warmup_out = all_out[: len(warmup_tasks)]
+            fanout_out = all_out[len(warmup_tasks) :]
+
+        if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
+            raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
 
         # Reassemble per-permutation unified parsed dicts matching joint schema
         fanout_map: dict[tuple[int, str], tuple[dict[str, Any], int, int, float]] = {}
@@ -633,6 +662,20 @@ def run_comparative_ranking(
                 id_list_str=", ".join(spec["anon_ids"]),
                 dossiers_block=spec["dossiers_block"],
             )
+            if getattr(evaluator, "is_host_subagent", False):
+                evaluator.queue_task(
+                    cache_key=ck,
+                    stage="stage_b",
+                    result_field="parsed",
+                    system_prompt=sys_prompt,
+                    user_prompt=user_prompt,
+                    max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
+                    record_template={
+                        "perm_idx": spec["perm_idx"],
+                        "model": f"{evaluator.provider}:{evaluator.model}",
+                    },
+                )
+                return {}, 0, 0, 0.0
             resp = evaluator.complete_json(
                 sys_prompt,
                 user_prompt,
@@ -662,6 +705,8 @@ def run_comparative_ranking(
                 perm_outputs = list(ex.map(_run_one_perm, perm_specs))
         else:
             perm_outputs = [_run_one_perm(s) for s in perm_specs]
+        if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
+            raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
 
     # Store per-dimension rankings in internal item indices [0..n_items-1]
     dim_rankings_idx: dict[str, list[list[int]]] = {d: [] for d in active_dims}
@@ -997,9 +1042,24 @@ def run_direct_pairwise_verification(
             _validate_duel(cached["parsed"])
             return cached["parsed"], float(cached.get("latency_s", 0.0))
         text_a, text_b = (cand_ex, job["ref_ex"]) if job["cand_is_a"] else (job["ref_ex"], cand_ex)
+        pw_prompt = PAIRWISE_USER_TEMPLATE.format(text_a=text_a, text_b=text_b)
+        if getattr(evaluator, "is_host_subagent", False):
+            evaluator.queue_task(
+                cache_key=ck,
+                stage="stage_c",
+                result_field="parsed",
+                system_prompt=PAIRWISE_SYSTEM_PROMPT,
+                user_prompt=pw_prompt,
+                max_tokens=1000,
+                record_template={
+                    "cand_is_a": job["cand_is_a"],
+                    "model": f"{evaluator.provider}:{evaluator.model}",
+                },
+            )
+            return {}, 0.0
         resp = evaluator.complete_json(
             PAIRWISE_SYSTEM_PROMPT,
-            PAIRWISE_USER_TEMPLATE.format(text_a=text_a, text_b=text_b),
+            pw_prompt,
             temperature=0.0,
             max_tokens=1000,
         )
@@ -1026,6 +1086,8 @@ def run_direct_pairwise_verification(
             duel_outputs = list(ex.map(_run_one_duel, call_jobs))
     else:
         duel_outputs = [_run_one_duel(j) for j in call_jobs]
+    if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
+        raise SubagentTasksPending("stage_c", evaluator.consume_pending_tasks())
 
     def _parse_signed(parsed: dict[str, Any], cand_is_a: bool) -> tuple[bool, float]:
         winner_raw = str(parsed.get("winner", "")).strip().upper()

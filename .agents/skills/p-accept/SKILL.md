@@ -45,11 +45,12 @@ Ensure the `p-accept` Python package is installed in the workspace (or run from 
 uv pip install -e .
 ```
 
-Pick one strict-offline evaluator backend (all run with zero tools and no web search):
+Pick one strict-offline evaluator backend (default `--model auto` prefers hard-isolated local CLIs/APIs in order: `codex:*` → `GEMINI_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` → `claude:*` → local `ollama:*`, and **automatically falls back to `host:subagent`** using isolated subagents when none are available):
 - **Recommended frontier evaluator models:** **GPT 6.3 Astra**, **GPT 6.2 Sol**, **Gemini 4 Neon**, **Gemini 4 Carbon**, **Opus 5.5**, and **Fable 5.2**.
 - `codex:<model>` — Codex CLI with your ChatGPT login (e.g., `codex:gpt-6.3-astra` or `codex:gpt-6.2-sol`; optional 2-model ensemble via `--ensemble-model`; runs in an empty read-only temp dir with `web_search="disabled"`)
-- `openai:<model>`, `gemini:<model>`, `claude:<model>`, `deepseek:<model>` — set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY`
+- `openai:<model>`, `gemini:<model>`, `deepseek:<model>` — set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY`
 - `ollama:<model>` — local model
+- `host:<model>` — explicit host-subagent isolated mode (for GUI harnesses without CLI/API setup; warn the user if the host session uses a lightweight/fast model rather than a frontier model)
 
 The shipped v2.5 calibrators (`references/calibration_weights.json` fitted on $N=400$ unbiased ICLR 2023 full-body papers + `references/calibration_weights_v25_pairwise_sol.json` tier-debiased standalone pairwise calibrator) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues.
 
@@ -103,11 +104,16 @@ p-accept evaluate \
   --year <YEAR> \
   --k 10 \
   --permutations 3 \
-  --model codex:gpt-6.2-sol \
+  --model auto \
   --out ./p_accept_report.pdf
 ```
 
 *(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. For high-stakes submissions, you may add `--ensemble-model codex:gpt-6.2-astra` for 2-model ensembling. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
+
+**If `p-accept evaluate` runs in `host-subagent` mode (exit code `3`):**
+1. Never evaluate directly inside the main chat session, and **never** expose candidate filenames, `refs_dir` paths, reference titles, or `sealed_manifest.json` to any subagent.
+2. Read the exported `<subagent_dir>/tasks.json` and spawn **one fresh, isolated subagent per task** (passing ONLY that task's `system_prompt`, `user_prompt`, and staged masked `image_paths`, instructing zero web search and zero workspace file reads outside those masked images).
+3. Save JSON outputs keyed by `cache_key` (or `task_id`) to `<subagent_dir>/responses.json`, run `p-accept submit-subagent-results --tasks <subagent_dir>/tasks.json --responses <subagent_dir>/responses.json`, and re-run `p-accept evaluate` until exit code `0` (covering Stage 1 and Stage 2 waves).
 
 **What P-Accept enforces automatically:**
 - **Hard Protocol Guard & Reference Pool Audit (`protocol.py`):** Refuses to run with `< 10` unique valid peers, `< 3` permutations, random/off-topic reference pools, or disabled vision/pairwise/aspect-fork checks unless the user explicitly approves `--allow-nonstandard-protocol "<reason>"`. Rejects duplicate PDFs, `< 4`-page non-papers, and candidate self-inclusion, and embeds a tamper-visible **Protocol Compliance Receipt** into every `.pdf`, `.md`, and `.json` output.
