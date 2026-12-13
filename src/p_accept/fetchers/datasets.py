@@ -487,10 +487,10 @@ def load_local_pdf_dir(
     """Load up to `limit` PDFs from a local directory, selecting same-field peers when > limit PDFs exist."""
     d = Path(pdf_dir)
     all_pdfs = sorted(d.glob("*.pdf"))
-    provenance = read_peer_provenance(d) if prefer_verified else {}
+    provenance = read_peer_provenance(d)
     priority = {"official_proceedings": 0, "arxiv_venue_verified": 0, "arxiv_preprint": 1}
     preferences = {
-        path: priority.get(str(provenance.get(path.name, {}).get("provenance")), 2)
+        path: (priority.get(str(provenance.get(path.name, {}).get("provenance")), 2) if prefer_verified else 0)
         for path in all_pdfs
     }
     if len(all_pdfs) <= limit:
@@ -521,10 +521,19 @@ def load_local_pdf_dir(
         chosen_pdfs = sorted(rng.sample(all_pdfs, len(all_pdfs) if provenance else limit), key=preferences.__getitem__)[:limit]
 
     chosen_pdfs.sort(key=preferences.__getitem__)
-    return [
-        blind_pdf_file(p, paper_id=p.stem, venue=venue, year=year, label="reference")
-        for p in chosen_pdfs
-    ]
+    papers: list[RawPaper] = []
+    for p in chosen_pdfs:
+        rp = blind_pdf_file(p, paper_id=p.stem, venue=venue, year=year, label="reference")
+        prov_entry = provenance.get(p.name, {})
+        if isinstance(prov_entry, dict):
+            if prov_entry.get("tier"):
+                rp.metadata["tier"] = str(prov_entry["tier"]).strip().lower()
+            if prov_entry.get("award_name"):
+                rp.metadata["award_name"] = str(prov_entry["award_name"]).strip()
+            if prov_entry.get("title") and not rp.title:
+                rp.title = str(prov_entry["title"]).strip()
+        papers.append(rp)
+    return papers
 
 
 def _save_sourced_pdf(dest: Path, source: dict, provenance: dict, *, timeout: int = 30) -> bool:

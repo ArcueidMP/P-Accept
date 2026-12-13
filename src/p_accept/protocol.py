@@ -53,6 +53,8 @@ class ReferencePeerAudit:
     source_path: str = ""
     provenance: str = "local_pdf"
     source_url: str | None = None
+    tier: str | None = None
+    award_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -104,6 +106,14 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
     if bool(getattr(args, "no_noise_scaling", False)):
         deviations.append("--no-noise-scaling enabled (Arbuzov venue review-noise scaling disabled)")
+    from p_accept.sanity import validate_model_gate
+
+    explicit_models = [
+        str(m).strip()
+        for m in (getattr(args, "model", None), getattr(args, "ensemble_model", None))
+        if m and str(m).strip().lower() != "auto"
+    ]
+    deviations.extend(validate_model_gate(explicit_models))
     return deviations
 
 
@@ -198,6 +208,10 @@ def audit_reference_pool(
         # Catalog titles are often cleaner than embedded PDF metadata (used for reporting only).
         clean_title = str(source.get("title") or r.title or r.paper_id).strip()
         provenance = source.get("provenance")
+        raw_tier = source.get("tier") or r.metadata.get("tier")
+        tier_val = str(raw_tier).strip().lower() if isinstance(raw_tier, str) and raw_tier.strip() else None
+        raw_award = source.get("award_name") or r.metadata.get("award_name")
+        award_val = str(raw_award).strip() if isinstance(raw_award, str) and raw_award.strip() else None
         peer_audits.append(
             ReferencePeerAudit(
                 paper_id=r.paper_id,
@@ -208,6 +222,8 @@ def audit_reference_pool(
                 source_path=r.source_path,
                 provenance=provenance if isinstance(provenance, str) and provenance in PEER_SOURCE_LABELS else "local_pdf",
                 source_url=source["source_url"] if isinstance(source.get("source_url"), str) else None,
+                tier=tier_val,
+                award_name=award_val,
             )
         )
 
@@ -270,6 +286,8 @@ def build_protocol_receipt(
     blinding_audit_passed: bool,
     pool_audit: PoolAuditResult | None = None,
     offline_isolation_mode: str = "hard_sandbox",
+    sanity_check: dict[str, Any] | None = None,
+    weak_model_override_reason: str | None = None,
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
     all_devs = list(deviations)
@@ -279,12 +297,28 @@ def build_protocol_receipt(
         all_devs.append(
             f"Low same-field peer similarity (mean TF-IDF={pool_audit.mean_topic_similarity:.3f})"
         )
-    compliant = len(all_devs) == 0 and not override_reason
+    if sanity_check is not None and sanity_check.get("status") == "fail":
+        all_devs.append(str(sanity_check.get("summary") or "Runtime peer-tier sanity check failed"))
+
+    proto_ov = (override_reason or "").strip() or None
+    weak_ov = (weak_model_override_reason or "").strip() or None
+    if proto_ov and weak_ov:
+        combined_ov: str | None = f"{proto_ov}; Weak-model override: {weak_ov}"
+    elif proto_ov:
+        combined_ov = proto_ov
+    elif weak_ov:
+        combined_ov = f"Weak-model override: {weak_ov}"
+    else:
+        combined_ov = None
+
+    compliant = len(all_devs) == 0 and combined_ov is None
     peers = pool_audit.peer_audits if pool_audit else []
-    return {
+    receipt: dict[str, Any] = {
         "compliant": compliant,
         "status_label": "STANDARD PROTOCOL VERIFIED" if compliant else "NON-STANDARD OVERRIDE",
-        "override_reason": (override_reason or "").strip() or None,
+        "override_reason": combined_ov,
+        "protocol_override_reason": proto_ov,
+        "weak_model_override_reason": weak_ov,
         "deviations": all_devs,
         "k_refs": int(k_refs),
         "permutations": int(permutations),
@@ -305,6 +339,10 @@ def build_protocol_receipt(
         "references": [peer.to_dict() for peer in peers],
         "provenance_counts": dict(Counter(peer.provenance for peer in peers)),
     }
+    if sanity_check is not None:
+        receipt["sanity_check"] = sanity_check
+        receipt["peer_alignment"] = sanity_check.get("alignment")
+    return receipt
 
 
 def format_protocol_block_error(

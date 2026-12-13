@@ -94,6 +94,14 @@ from p_accept.protocol import (
     validate_protocol_args,
 )
 from p_accept.report import format_report_markdown
+from p_accept.sanity import (
+    build_peer_entries_from_stage,
+    classify_evaluator_model,
+    compute_peer_alignment,
+    enrich_peer_tiers_from_presets,
+    evaluate_peer_sanity_check,
+    validate_model_gate,
+)
 
 DEFAULT_VENUES_YAML = Path(__file__).resolve().parents[2] / "configs" / "venues.yaml"
 DEFAULT_WEIGHTS_V1_JSON = Path(__file__).resolve().parents[2] / "configs" / "calibration_weights_codex_gpt-6.2-sol.json"
@@ -389,6 +397,98 @@ def _run_single_model_stages(
     return cand_dossier, rank_res
 
 
+def _evaluate_cohort_sanity(
+    *,
+    references: list[Any],
+    peer_audits: list[Any] | None,
+    ensemble_rank: Any,
+    per_model_results: list[tuple[str, Any, Any]],
+    models_to_run: list[str],
+    venue_accept_rate: float,
+    venue_noise_ratio: float | None,
+    venue_n_reviewers: float | None,
+    ai_noise_var: float,
+    strict_gate: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compute pooled and per-model peer alignment and sanity check status."""
+    pooled_entries = build_peer_entries_from_stage(references, peer_audits, ensemble_rank)
+    pooled_align = compute_peer_alignment(
+        pooled_entries,
+        venue_accept_rate=venue_accept_rate,
+        venue_noise_ratio=venue_noise_ratio,
+        venue_n_reviewers=venue_n_reviewers,
+        ai_noise_var=ai_noise_var,
+    )
+    pooled_sanity = evaluate_peer_sanity_check(
+        pooled_align,
+        model_specs=models_to_run,
+        strict_gate=strict_gate,
+    )
+
+    per_model_checks: list[dict[str, Any]] = []
+    if len(per_model_results) > 1:
+        for m_spec, _, r_res in per_model_results:
+            m_entries = build_peer_entries_from_stage(references, peer_audits, r_res)
+            m_align = compute_peer_alignment(
+                m_entries,
+                venue_accept_rate=venue_accept_rate,
+                venue_noise_ratio=venue_noise_ratio,
+                venue_n_reviewers=venue_n_reviewers,
+                ai_noise_var=ai_noise_var,
+            )
+            m_sanity = evaluate_peer_sanity_check(
+                m_align,
+                model_specs=[m_spec],
+                strict_gate=strict_gate,
+            )
+            per_model_checks.append(
+                {
+                    "model": m_spec,
+                    "status": m_sanity["status"],
+                    "passed": m_sanity["passed"],
+                    "verified": m_sanity["verified"],
+                    "blocked": m_sanity["blocked"],
+                    "summary": m_sanity["summary"],
+                    "summary_zh": m_sanity["summary_zh"],
+                    "alignment": m_align,
+                }
+            )
+        pooled_sanity["per_model"] = per_model_checks
+        failing = [m for m in per_model_checks if m["status"] == "fail"]
+        warning = [m for m in per_model_checks if m["status"] == "warn"]
+        if failing and pooled_sanity["status"] != "fail":
+            worst = failing[0]
+            pooled_sanity.update(
+                {
+                    "status": "fail",
+                    "passed": False,
+                    "verified": False,
+                    "blocked": bool(strict_gate),
+                    "summary": f"Ensemble member '{worst['model']}' failed sanity check: {worst['summary']}",
+                    "summary_zh": f"集成成员 '{worst['model']}' 未通过分辨力门禁：{worst['summary_zh']}",
+                }
+            )
+        elif warning and pooled_sanity["status"] == "pass":
+            worst = warning[0]
+            pooled_sanity.update(
+                {
+                    "status": "warn",
+                    "verified": False,
+                    "summary": f"Ensemble member '{worst['model']}' had borderline alignment: {worst['summary']}",
+                    "summary_zh": f"集成成员 '{worst['model']}' 的 Peer 对齐度偏低：{worst['summary_zh']}",
+                }
+            )
+    return pooled_align, pooled_sanity
+
+
+class _SanityGateBlocked(Exception):
+    """Internal control-flow signal raised right after Stage B when runtime sanity check fails."""
+
+    def __init__(self, sanity: dict[str, Any]) -> None:
+        self.sanity = sanity
+        super().__init__(sanity.get("summary") or "Sanity check failed")
+
+
 def _run_blind_cohort_pipeline(
     *,
     cand: RawPaper,
@@ -410,6 +510,7 @@ def _run_blind_cohort_pipeline(
     ckpt: CheckpointStore | None,
     stage_prefix: str = "",
     strict_pairwise: bool = False,
+    post_stage_b_sanity: dict[str, Any] | None = None,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -500,6 +601,27 @@ def _run_blind_cohort_pipeline(
     primary_dossier = per_model_results[0][1]
     ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
 
+    if post_stage_b_sanity is not None:
+        _, pre_c_sanity = _evaluate_cohort_sanity(
+            references=refs,
+            peer_audits=post_stage_b_sanity.get("peer_audits"),
+            ensemble_rank=ensemble_rank,
+            per_model_results=per_model_results,
+            models_to_run=models_to_run,
+            venue_accept_rate=float(post_stage_b_sanity.get("venue_accept_rate", 0.25)),
+            venue_noise_ratio=post_stage_b_sanity.get("venue_noise_ratio"),
+            venue_n_reviewers=post_stage_b_sanity.get("venue_n_reviewers"),
+            ai_noise_var=float(post_stage_b_sanity.get("ai_noise_var", 0.80)),
+            strict_gate=bool(post_stage_b_sanity.get("strict_gate", True)),
+        )
+        post_stage_b_sanity["result"] = pre_c_sanity
+        if (
+            pre_c_sanity["status"] == "fail"
+            and pre_c_sanity["blocked"]
+            and not post_stage_b_sanity.get("weak_override")
+        ):
+            raise _SanityGateBlocked(pre_c_sanity)
+
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
         anchors = _select_pairwise_anchors(ensemble_rank.ref_ordered_keys, ref_blind_map, n_anchors=3)
@@ -550,6 +672,9 @@ def _run_stage2_oral_cohort(
     workers: int,
     ckpt: CheckpointStore | None,
     recency_offset: float = 0.0,
+    venue_accept_rate: float = 0.25,
+    venue_noise_info: tuple[float | None, float | None] = (None, None),
+    ai_noise_var: float = 0.80,
 ) -> dict[str, Any]:
     """Run parallel Stage-2 top-tier cohort standing when Stage 1 reaches Accept or Strong Accept.
 
@@ -664,6 +789,29 @@ def _run_stage2_oral_cohort(
         f"[Stage 2] Complete: #{overall_rank:.1f}/{len(oral_refs) + 1} "
         f"(Accepted Score {accepted_score * 100:.0f}% among {mix_en}{aw_note}{rec_note})."
     )
+    s2_refs_payload = [
+        {
+            **p.to_dict(),
+            "tier": None if r.metadata.get("tier_unverified") else r.label,
+            **({"award_name": r.metadata["award_name"]} if r.metadata.get("award_name") else {}),
+            **({"blind_mean_rank": float(ref_ranks[r.paper_id])} if r.paper_id in ref_ranks else {}),
+        }
+        for p, r in zip(oral_audits, oral_refs)
+    ]
+    s2_alignment, s2_sanity = _evaluate_cohort_sanity(
+        references=s2_refs_payload,
+        peer_audits=None,
+        ensemble_rank=oral_rank,
+        per_model_results=oral_per_model,
+        models_to_run=models_to_run,
+        venue_accept_rate=venue_accept_rate,
+        venue_noise_ratio=venue_noise_info[0],
+        venue_n_reviewers=venue_noise_info[1],
+        ai_noise_var=ai_noise_var,
+        strict_gate=False,
+    )
+    if s2_alignment.get("available"):
+        print(f"[Stage 2 Sanity Check] {s2_sanity['summary']}")
     return {
         "status": "scored",
         "methodology": "stage1_cohort_reuse",
@@ -686,6 +834,8 @@ def _run_stage2_oral_cohort(
         "ranking": oral_rank.to_dict(),
         **({"ensemble_rankings": [r.to_dict() for _, _, r in oral_per_model]} if len(oral_per_model) > 1 else {}),
         "pairwise": oral_pw.to_dict() if oral_pw is not None else None,
+        "peer_alignment": s2_alignment,
+        "sanity_check": s2_sanity,
         "references": [
             {
                 **p.to_dict(),
@@ -700,16 +850,31 @@ def _run_stage2_oral_cohort(
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
+    weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
     arg_deviations = validate_protocol_args(args)
-    if arg_deviations and not override_reason:
+    non_model_devs = [d for d in arg_deviations if not d.startswith("--model ")]
+    model_devs = [d for d in arg_deviations if d.startswith("--model ")]
+    # Strict scope isolation: --allow-nonstandard-protocol does NOT authorize weak models,
+    # and --allow-weak-model does NOT authorize pool/flag shortcuts.
+    blocked_non_model = non_model_devs if not override_reason else []
+    blocked_model = model_devs if not weak_override_reason else []
+    if blocked_non_model or blocked_model:
+        next_steps: list[str] = [
+            "Run with Standard Protocol defaults (K>=10, M>=3, topic_matched, vision ON, independent aspect forks ON, bidirectional pairwise ON) and a frontier evaluator model.",
+        ]
+        if blocked_non_model:
+            next_steps.append(
+                'For protocol flag/pool deviations ONLY after explicit user approval: --allow-nonstandard-protocol "<reason>"'
+            )
+        if blocked_model:
+            next_steps.append(
+                'For weak/lightweight model overrides ONLY after explicit user approval: --allow-weak-model "<reason>"'
+            )
         print(
             format_protocol_block_error(
-                title="Non-standard P-Accept evaluation flags detected.",
-                violations=arg_deviations,
-                next_steps=[
-                    "Run with the Standard Protocol defaults (K>=10, M>=3, topic_matched, vision ON, independent aspect forks ON, bidirectional pairwise ON).",
-                    'Or, ONLY after explicit user approval, re-run with: --allow-nonstandard-protocol "<user-approved reason>"',
-                ],
+                title="Non-standard P-Accept evaluation flags or weak model detected.",
+                violations=blocked_non_model + blocked_model,
+                next_steps=next_steps,
             ),
             file=sys.stderr,
         )
@@ -785,6 +950,13 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pool_audit.mean_topic_similarity = round(float(np.mean(sims_trimmed)), 4) if sims_trimmed else 0.0
         pool_audit.min_topic_similarity = round(float(np.min(sims_trimmed)), 4) if sims_trimmed else 0.0
     refs = pool_audit.valid_refs
+    enrich_peer_tiers_from_presets(
+        pool_audit.peer_audits, args.venue, ref_year=prior_yr, target_year=args.year
+    )
+    tier_by_pid = {pa.paper_id: pa.tier for pa in pool_audit.peer_audits if pa.tier}
+    for r in refs:
+        if r.paper_id in tier_by_pid and not r.metadata.get("tier"):
+            r.metadata["tier"] = tier_by_pid[r.paper_id]
 
     pool_blocked = (len(refs) < required_k) or (pool_audit.low_relevance and not override_reason)
     if pool_blocked:
@@ -841,6 +1013,41 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         ens_spec, _ = resolve_evaluator_spec(args.ensemble_model)
         models_to_run.append(ens_spec)
 
+    resolved_model_devs = validate_model_gate(models_to_run)
+    if resolved_model_devs:
+        if not weak_override_reason:
+            print(
+                format_protocol_block_error(
+                    title="Evaluator model failed pre-flight capability gate (Sanity Check).",
+                    violations=resolved_model_devs,
+                    next_steps=[
+                        "Use a recommended frontier model (e.g., codex:gpt-6.3-astra, codex:gpt-6.2-sol, gemini:gemini-2.5-pro, or an equivalent frontier reasoning model).",
+                        'Or, ONLY after explicit user approval, re-run with: --allow-weak-model "<user-approved reason>"',
+                    ],
+                ),
+                file=sys.stderr,
+            )
+            return 2
+        for d in resolved_model_devs:
+            if d not in arg_deviations:
+                arg_deviations.append(d)
+
+    for m_spec in models_to_run:
+        m_info = classify_evaluator_model(m_spec)
+        if m_info["tier"] == "unverified":
+            print(f"[0/4] Sanity Check notice: {m_info['reason']}.")
+
+    default_w = DEFAULT_WEIGHTS_V2_JSON if (use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists()) else DEFAULT_WEIGHTS_V1_JSON
+    weights_path = Path(args.weights) if args.weights else default_w
+    if not weights_path.exists():
+        print(f"Calibration weights not found at {weights_path}. Run calibration first.", file=sys.stderr)
+        return 1
+    cal = PriorAdjustedCalibrator.load(weights_path)
+    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
+    pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
+    if getattr(args, "no_noise_scaling", False):
+        noise_v, n_rev = None, None
+
     is_host_subagent_run = any(
         m.lower().startswith(("host:", "host-subagent:", "subagent:")) or m.lower() in ("host", "subagent")
         for m in models_to_run
@@ -877,6 +1084,15 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     use_indep = not getattr(args, "joint_dims", False)
     use_bidir = not getattr(args, "no_swap_pairwise", False)
+    sanity_ctx: dict[str, Any] = {
+        "peer_audits": pool_audit.peer_audits,
+        "venue_accept_rate": pi_v,
+        "venue_noise_ratio": noise_v,
+        "venue_n_reviewers": n_rev,
+        "ai_noise_var": cal.ai_noise_var,
+        "strict_gate": True,
+        "weak_override": bool(weak_override_reason),
+    }
     try:
         primary_dossier, primary_rank, per_model_results, pairwise_res = _run_blind_cohort_pipeline(
             cand=cand,
@@ -897,23 +1113,26 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             workers=workers,
             ckpt=ckpt,
             stage_prefix="",
-            strict_pairwise=False,
+            strict_pairwise=True,
+            post_stage_b_sanity=sanity_ctx,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
+    except _SanityGateBlocked as blocked_exc:
+        print(
+            format_protocol_block_error(
+                title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                violations=[blocked_exc.sanity["summary"]],
+                next_steps=[
+                    "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
+                    'Or, ONLY after explicit user approval, pass: --allow-weak-model "<user-approved reason>"',
+                ],
+            ),
+            file=sys.stderr,
+        )
+        return 2
 
     print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
-    default_w = DEFAULT_WEIGHTS_V2_JSON if (use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists()) else DEFAULT_WEIGHTS_V1_JSON
-    weights_path = Path(args.weights) if args.weights else default_w
-    if not weights_path.exists():
-        print(f"Calibration weights not found at {weights_path}. Run calibration first.", file=sys.stderr)
-        return 1
-    cal = PriorAdjustedCalibrator.load(weights_path)
-
-    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
-    pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
-    if getattr(args, "no_noise_scaling", False):
-        noise_v, n_rev = None, None
 
     # Average peer-anchored features across ensemble models if --ensemble-model was provided
     def _extract_feat(rk: Any) -> dict[str, float]:
@@ -986,9 +1205,46 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         and cand_path.suffix.lower() == ".pdf"
         and any(getattr(d, "vision_used", False) for _, d, _ in per_model_results)
     )
+    if "result" in sanity_ctx:
+        stage1_sanity = sanity_ctx["result"]
+        stage1_alignment = stage1_sanity["alignment"]
+    else:
+        stage1_alignment, stage1_sanity = _evaluate_cohort_sanity(
+            references=refs,
+            peer_audits=pool_audit.peer_audits,
+            ensemble_rank=primary_rank,
+            per_model_results=per_model_results,
+            models_to_run=models_to_run,
+            venue_accept_rate=pi_v,
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            ai_noise_var=cal.ai_noise_var,
+            strict_gate=True,
+        )
+        if stage1_sanity["status"] == "fail" and stage1_sanity["blocked"] and not weak_override_reason:
+            print(
+                format_protocol_block_error(
+                    title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                    violations=[stage1_sanity["summary"]],
+                    next_steps=[
+                        "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
+                        'Or, ONLY after explicit user approval, pass: --allow-weak-model "<user-approved reason>"',
+                    ],
+                ),
+                file=sys.stderr,
+            )
+            return 2
+    if stage1_sanity["status"] in {"warn", "fail"}:
+        print(f"[Sanity Check] WARNING: {stage1_sanity['summary']}", file=sys.stderr)
+    elif stage1_sanity["status"] == "pass":
+        print(f"[Sanity Check] {stage1_sanity['summary']}")
+    else:
+        print(f"[Sanity Check] {stage1_sanity['summary']}")
+
     protocol_receipt = build_protocol_receipt(
         deviations=arg_deviations,
         override_reason=override_reason or None,
+        weak_model_override_reason=weak_override_reason or None,
         k_refs=len(refs),
         permutations=int(args.permutations),
         pipeline="v2.5" if pairwise_res is not None else ("v2" if use_v2 else "v1"),
@@ -1003,6 +1259,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         blinding_audit_passed=True,
         pool_audit=pool_audit,
         offline_isolation_mode="host_subagent" if is_host_subagent_run else "hard_sandbox",
+        sanity_check=stage1_sanity,
     )
 
     try:
@@ -1025,6 +1282,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             workers=workers,
             ckpt=ckpt,
             recency_offset=recency_offset,
+            venue_accept_rate=pi_v,
+            venue_noise_info=(noise_v, n_rev),
+            ai_noise_var=cal.ai_noise_var,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1061,6 +1321,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "pipeline": "v2.5" if pairwise_res is not None else ("v2" if use_v2 else "v1"),
         "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
         "protocol_audit": protocol_receipt,
+        "sanity_check": stage1_sanity,
+        "peer_alignment": stage1_alignment,
         "reference_pool": protocol_receipt["references"],
         "calibration": cal_pred,
         "ranking": primary_rank.to_dict(),
@@ -1297,6 +1559,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="REASON",
         help="Explicit user-approved reason required to deviate from Standard Protocol (K>=10, M>=3, topic_matched, vision, independent dims, bidirectional pairwise)",
+    )
+    p_eval.add_argument(
+        "--allow-weak-model",
+        default=None,
+        metavar="REASON",
+        help="Explicit user-approved reason required to use a lightweight/weak evaluator model or bypass a failed runtime peer-tier sanity check",
     )
     p_eval.add_argument("--out", default=None, help="Output report path (.md or .pdf; writes .md, .json, and dashboard .pdf)")
     p_eval.set_defaults(func=cmd_evaluate)

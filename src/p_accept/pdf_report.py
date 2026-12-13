@@ -192,6 +192,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "dossier": dos,
         "audit": audit,
         "oral": payload.get("oral_comparison") or {},
+        "sanity": (audit or {}).get("sanity_check") or payload.get("sanity_check") or {},
         "recency_offset": float(cal.get("recency_logit_offset") or 0.0),
     }
 
@@ -1044,6 +1045,23 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             status_txt = f"Non-Standard Override ({audit['k_refs']} peers)"
             override_note = f'<div class="override-note"><strong>Non-Standard Protocol Override:</strong> {reason}</div>'
 
+    sanity = vm.get("sanity") or {}
+    sanity_align = sanity.get("alignment") or {}
+    sanity_status = str(sanity.get("status") or "").lower()
+    if sanity_status in {"warn", "fail"}:
+        banner_msg = html.escape(str(sanity.get("summary_zh" if is_zh else "summary") or ""))
+        if banner_msg:
+            b_col = INK["crimson"] if sanity_status == "fail" else INK["ochre"]
+            b_lbl = (
+                ("分辨力门禁未通过（已覆盖）：" if sanity_status == "fail" else "分辨力提示：")
+                if is_zh
+                else ("Sanity Check FAILED (Overridden):" if sanity_status == "fail" else "Sanity Check Notice:")
+            )
+            override_note += (
+                f'<div class="override-note" style="border-color:{b_col};color:{b_col};">'
+                f"<strong>{b_lbl}</strong> {banner_msg}</div>"
+            )
+
     # Brief, human-readable 2-sentence Review Card summary
     pw = vm["pairwise"]
     has_pw = bool(pw and pw.get("anchor_details"))
@@ -1167,10 +1185,41 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     if audit and audit.get("references"):
         sec_num = f"{next_sec + (1 if stage2_detail_html else 0):02d}"
         sources = format_peer_provenance(audit.get("provenance_counts") or {}, lang=lang_code)
+        align_sub = ""
+        if sanity_align.get("available"):
+            conc_pct = float(sanity_align["concordance"]) * 100.0
+            d_val = float(sanity_align["somers_d"])
+            tied_cnt = int(sanity_align.get("tied_pairs") or 0)
+            exp_c = sanity_align.get("expected_concordance")
+            if is_zh:
+                pair_s = (
+                    f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 胜、{tied_cnt} 平"
+                    if tied_cnt > 0
+                    else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 对"
+                )
+                exp_s = f"，会议噪声预期 ~{float(exp_c)*100:.0f}%" if exp_c else ""
+                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{exp_s}）"
+            else:
+                pair_s = (
+                    f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']}, {tied_cnt} ties"
+                    if tied_cnt > 0
+                    else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} pairs"
+                )
+                exp_s = f", venue-noise expectation ~{float(exp_c)*100:.0f}%" if exp_c else ""
+                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{exp_s})"
+        elif sanity:
+            align_sub = (
+                "同行层级对齐度：未验证（参考池层级对比不足）"
+                if is_zh
+                else "Peer Alignment: N/A (insufficient tier contrast; runtime gate unverified)"
+            )
         ref_items = "".join(
-            f'<li><span class="ref-n">{i:02d}</span><span>{html.escape(_clean_peer_name(str(r.get("title") or r.get("paper_id") or "")))}</span></li>'
+            f'<li><span class="ref-n">{i:02d}</span><span>{html.escape(_clean_peer_name(str(r.get("title") or r.get("paper_id") or "")))}'
+            + (f' <em>[{html.escape(str(r["tier"]).title())}]</em>' if r.get("tier") else "")
+            + "</span></li>"
             for i, r in enumerate(audit["references"], start=1)
         )
+        ref_meta_line = " · ".join(part for part in (sources, align_sub) if part)
         ref_section_html = f"""
         <section class="ed-row ed-row-keep">
           <div class="ed-left">
@@ -1179,7 +1228,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             <div class="ed-sub">{f"{len(audit['references'])} 篇同领域往年录用论文" if is_zh else f"{len(audit['references'])} same-field accepted papers"}</div>
           </div>
           <div class="ed-right">
-            {f'<p class="ed-sub">{html.escape(sources)}</p>' if sources else ""}
+            {f'<p class="ed-sub">{html.escape(ref_meta_line)}</p>' if ref_meta_line else ""}
             <ol class="ref-list">{ref_items}</ol>
           </div>
         </section>
@@ -1226,6 +1275,17 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         else "'Lato', 'Liberation Sans', -apple-system, BlinkMacSystemFont, sans-serif"
     )
 
+    align_foot_zh = ""
+    align_foot_en = ""
+    if sanity_align.get("available"):
+        conc_pct = float(sanity_align["concordance"]) * 100.0
+        d_val = float(sanity_align["somers_d"])
+        st_tag = f" [{sanity_status.upper()}]" if sanity_status in {"warn", "fail"} else ""
+        align_foot_zh = f" · 层级对齐 {conc_pct:.0f}% (D={d_val:+.2f}){st_tag}"
+        align_foot_en = f" · Peer Alignment: {conc_pct:.0f}% (D={d_val:+.2f}){st_tag}"
+    elif sanity_status == "insufficient_tiers":
+        align_foot_zh = " · 层级对齐：未验证（单层参考池）"
+        align_foot_en = " · Peer Alignment: Unverified (no tier contrast)"
     txt = (
         {
             "html_lang": "zh-CN",
@@ -1241,7 +1301,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "profile_sub": f"{vm['k_refs']} 篇往年录用同行",
             "curve_h2": "综合定位曲线",
             "curve_sub": "第一 + 第二阶段" if has_stage2 else "第一阶段",
-            "card_foot": f"P-Accept 盲审评估 · 评审模型：{vm['model']}{rec_foot} · {today_str}",
+            "card_foot": f"P-Accept 盲审评估 · 评审模型：{vm['model']}{align_foot_zh}{rec_foot} · {today_str}",
             "s1_t": "相对优势",
             "s1_s": "领先往年录用论文的亮点",
             "s2_t": "优先修改项",
@@ -1270,7 +1330,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "profile_sub": f"{vm['k_refs']} accepted peers",
             "curve_h2": "Positioning Curve",
             "curve_sub": "Stage 1 + Stage 2" if has_stage2 else "Stage 1",
-            "card_foot": f"P-Accept Blind Review · Evaluator: {vm['model']}{rec_foot} · {today_str}",
+            "card_foot": f"P-Accept Blind Review · Evaluator: {vm['model']}{align_foot_en}{rec_foot} · {today_str}",
             "s1_t": "Strengths",
             "s1_s": "Where this draft outperforms accepted peers",
             "s2_t": "Priority Revisions",
@@ -2006,18 +2066,41 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
 
         audit = payload.get("protocol_audit") or {}
         sources = format_peer_provenance(audit.get("provenance_counts") or {}, lang=lang)
+        font_foot = None
+        if lang == "zh":
+            for _fname in ("Noto Sans CJK SC", "Arial Unicode MS", "STHeiti", "PingFang SC"):
+                try:
+                    font_foot = FontProperties(fname=findfont(_fname, fallback_to_default=False))
+                    break
+                except ValueError:
+                    continue
         if sources:
             label = "参考论文来源" if lang == "zh" else "Reference Pool Sources"
-            font = None
-            if lang == "zh":
-                try:
-                    font = FontProperties(fname=findfont("Noto Sans CJK SC", fallback_to_default=False))
-                except ValueError:
-                    pass
-            ax.text(0.68, 1.48, f"{label} · {sources}", fontproperties=font, fontsize=8.5, color=INK["muted"])
+            ax.text(0.68, 1.48, f"{label} · {sources}", fontproperties=font_foot, fontsize=8.5, color=INK["muted"])
 
         ax.plot([0.68, 7.82], [1.15, 1.15], color=INK["rule"], linewidth=0.8)
-        ax.text(0.68, 0.90, f"P-Accept Blind Review · Evaluator: {vm['model']}", fontsize=8.5, color=INK["light"])
+        s_obj = vm.get("sanity") or {}
+        s_align = s_obj.get("alignment") or {}
+        s_st = str(s_obj.get("status") or "").lower()
+        st_tag = f" [{s_st.upper()}]" if s_st in {"warn", "fail"} else ""
+        if s_align.get("available"):
+            align_mpl = (
+                f" · 层级对齐 {float(s_align['concordance'])*100:.0f}% (D={float(s_align['somers_d']):+.2f}){st_tag}"
+                if lang == "zh"
+                else f" · Peer Alignment: {float(s_align['concordance'])*100:.0f}% (D={float(s_align['somers_d']):+.2f}){st_tag}"
+            )
+        elif s_st == "insufficient_tiers":
+            align_mpl = " · 层级对齐：未验证" if lang == "zh" else " · Peer Alignment: Unverified"
+        else:
+            align_mpl = ""
+        if audit and not audit.get("compliant", True):
+            ov_txt = str(audit.get("override_reason") or "Override")
+            ov_lbl = f"非标准覆盖: {ov_txt}" if lang == "zh" else f"Override: {ov_txt}"
+            ax.text(0.68, 1.30, ov_lbl[:96], fontproperties=font_foot, fontsize=8.0, color=INK["crimson"])
+        elif s_st in {"warn", "fail"}:
+            s_note = str(s_obj.get("summary_zh" if lang == "zh" else "summary") or "")
+            ax.text(0.68, 1.30, s_note[:96], fontproperties=font_foot, fontsize=8.0, color=(INK["crimson"] if s_st == "fail" else INK["ochre"]))
+        ax.text(0.68, 0.90, f"P-Accept Blind Review · Evaluator: {vm['model']}{align_mpl}", fontproperties=font_foot, fontsize=8.5, color=INK["light"])
         ax.text(7.82, 0.90, "01", fontsize=8.5, color=INK["light"], ha="right")
         pdf.savefig(fig, facecolor=INK["paper"])
         plt.close(fig)

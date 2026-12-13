@@ -423,6 +423,8 @@ def oral_references(
             if meta.get("year"):
                 paper.metadata["ref_year"] = int(meta["year"])
             paper.label = tier or "oral"
+            if not provenance:
+                paper.metadata["tier_unverified"] = True
             _register_loaded(paper, meta)
             loaded.append(paper)
         return loaded
@@ -604,10 +606,14 @@ def oral_references(
             if known_awards:
                 re_other: list[RawPaper] = []
                 for p in other_refs:
-                    matched_aw = next((an for t, an in known_awards if title_jaccard(p.title, t) >= 0.72), None)
+                    matched_aw = next(
+                        (an for t, an in known_awards if title_jaccard(title_tokens(p.title), title_tokens(t)) >= 0.72),
+                        None,
+                    )
                     if matched_aw is not None:
                         p.label = "award"
                         p.metadata["award_name"] = matched_aw
+                        p.metadata.pop("tier_unverified", None)
                         award_refs.append(p)
                     else:
                         re_other.append(p)
