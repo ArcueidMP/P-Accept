@@ -219,6 +219,12 @@ def format_report_markdown(
                 ]
             )
 
+    iso_mode = (protocol_audit or {}).get("offline_isolation_mode", "hard_sandbox")
+    iso_note = (
+        "Host subagent isolated mode (fresh prompt-isolated subagents; no web search)"
+        if iso_mode == "host_subagent"
+        else "Strictly blind & offline (zero web search, automated leak audit passed)"
+    )
     lines.extend(
         [
             "## Executive Verdict & Positioning",
@@ -237,7 +243,7 @@ def format_report_markdown(
             f"| **Single-Shot Committee Lottery ($P_{{\\text{{1-shot}}}}$)** | **{p_ss:.1f}%** *(90% CI: {ss_lo:.1f}%–{ss_hi:.1f}%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |",
             f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.0f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.0f}%` · B-Acc `<{cutoffs['accept']*100:.0f}%` · Acc `<{cutoffs['strong_accept']*100:.0f}%` · Strong `≥{cutoffs['strong_accept']*100:.0f}%` & Stage 2 `>50%` |",
             f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ prior-year accepted peers ($M = {rank_res.n_permutations}$ permutations) |",
-            f"| **Offline Evaluator** | {model_label} | Strictly blind & offline (zero web search, automated leak audit passed) |",
+            f"| **Offline Evaluator** | {model_label} | {iso_note} |",
         ]
     )
 

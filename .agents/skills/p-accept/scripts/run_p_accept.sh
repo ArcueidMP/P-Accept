@@ -13,7 +13,7 @@ CANDIDATE="$1"
 REFS_DIR="$2"
 VENUE="$3"
 YEAR="${4:-}"
-MODEL="${5:-codex:gpt-6.2-sol}"
+MODEL="${5:-auto}"
 OUT_REPORT="${6:-p_accept_report.md}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

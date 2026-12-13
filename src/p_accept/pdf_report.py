@@ -92,7 +92,7 @@ def _clean_peer_name(ref_key: str) -> str:
 
 def _clean_model_name(model_str: str) -> str:
     return re.sub(
-        r"^(codex-cli|codex|openai|anthropic|gemini|deepseek|ollama):", "", str(model_str or "")
+        r"^(codex-cli|codex|openai|anthropic|gemini|deepseek|ollama|host-subagent|host):", "", str(model_str or "")
     ).strip() or "offline-model"
 
 

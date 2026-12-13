@@ -37,7 +37,16 @@ from p_accept.dossier import (
     aggregate_stage_a_veto_and_champion,
     extract_dossier,
 )
-from p_accept.evaluators import BaseOfflineEvaluator, CheckpointStore, create_evaluator
+from p_accept.evaluators import (
+    BaseOfflineEvaluator,
+    CheckpointStore,
+    EXIT_SUBAGENT_PENDING,
+    SubagentTasksPending,
+    create_evaluator,
+    export_subagent_tasks,
+    resolve_evaluator_spec,
+    submit_subagent_results,
+)
 from p_accept.fetchers import (
     extract_candidate_topic_query,
     fetch_arxiv_references,
@@ -364,6 +373,8 @@ def _run_single_model_stages(
 
     cand_dossier = dossiers_by_id[cand.paper_id]
     ref_dossiers = [dossiers_by_id[r.paper_id] for r in refs]
+    if getattr(ev, "is_host_subagent", False) and ev.pending_tasks:
+        raise SubagentTasksPending("stage_a", ev.consume_pending_tasks())
     rank_res = run_comparative_ranking(
         cand_dossier,
         ref_dossiers,
@@ -605,7 +616,7 @@ def _run_stage2_oral_cohort(
             refs=oral_refs,
             venue=f"{args.venue} {label_en}",
             models_to_run=models_to_run,
-            primary_model=args.model,
+            primary_model=models_to_run[0],
             use_v2=use_v2,
             prompt_ver=prompt_ver,
             max_chars=max_chars,
@@ -620,6 +631,8 @@ def _run_stage2_oral_cohort(
             stage_prefix="[Stage 2] ",
             strict_pairwise=True,
         )
+    except SubagentTasksPending:
+        raise
     except (OSError, RuntimeError, ValueError) as exc:
         print(
             f"[Stage 2] Top-tier cohort assessment failed ({type(exc).__name__}: {exc}). "
@@ -812,40 +825,82 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             print(f"\nSaved download list to: {sug_file}", file=sys.stderr)
         return 2
 
-    if getattr(args, "no_cache", False):
+    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
+    subagent_dir = (
+        Path(args.subagent_dir)
+        if getattr(args, "subagent_dir", None)
+        else (out_raw.parent / ".p_accept_subagent")
+    )
+
+    primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
+    if str(getattr(args, "model", "auto")).strip().lower() in ("auto", "host", "host:auto", "subagent", "subagent:auto") or primary_spec.lower().startswith(("host", "subagent")):
+        print(f"[0/4] Offline evaluator backend: {primary_spec} ({primary_reason}).")
+
+    models_to_run = [primary_spec]
+    if getattr(args, "ensemble_model", None):
+        ens_spec, _ = resolve_evaluator_spec(args.ensemble_model)
+        models_to_run.append(ens_spec)
+
+    is_host_subagent_run = any(
+        m.lower().startswith(("host:", "host-subagent:", "subagent:")) or m.lower() in ("host", "subagent")
+        for m in models_to_run
+    )
+    if getattr(args, "no_cache", False) and not is_host_subagent_run:
         ckpt = None
     elif args.checkpoint:
         ckpt = CheckpointStore(args.checkpoint)
+    elif is_host_subagent_run and getattr(args, "no_cache", False):
+        ckpt = CheckpointStore(subagent_dir / "eval_cache.jsonl")
     else:
         ckpt = CheckpointStore(Path.home() / ".cache" / "p-accept" / "eval_cache.jsonl")
 
-    models_to_run = [args.model]
-    if getattr(args, "ensemble_model", None):
-        models_to_run.append(args.ensemble_model)
+    def _handle_pending_subagent(pending: SubagentTasksPending) -> int:
+        assert ckpt is not None
+        tasks_path = export_subagent_tasks(
+            pending.tasks,
+            subagent_dir=subagent_dir,
+            stage=pending.stage,
+            checkpoint_path=ckpt.path,
+            model_spec=primary_spec,
+        )
+        resp_hint = subagent_dir / "responses.json"
+        print(
+            f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
+            f"  {tasks_path}\n\n"
+            f"Next steps for the host agent (strict anti-leakage):\n"
+            f"  1. Spawn ONE fresh, isolated subagent per task in {tasks_path} (no shared history; never pass candidate/reference filenames or sealed manifests).\n"
+            f"  2. Save JSON responses keyed by cache_key (or task_id) to {resp_hint}.\n"
+            f"  3. Run: p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}\n"
+            f"  4. Re-run the exact same `p-accept evaluate ...` command to advance to the next stage."
+        )
+        return EXIT_SUBAGENT_PENDING
 
     use_indep = not getattr(args, "joint_dims", False)
     use_bidir = not getattr(args, "no_swap_pairwise", False)
-    primary_dossier, primary_rank, per_model_results, pairwise_res = _run_blind_cohort_pipeline(
-        cand=cand,
-        cand_path=cand_path,
-        refs=refs,
-        venue=args.venue,
-        models_to_run=models_to_run,
-        primary_model=args.model,
-        use_v2=use_v2,
-        prompt_ver=prompt_ver,
-        max_chars=max_chars,
-        use_vision=use_vision,
-        use_indep=use_indep,
-        use_pairwise=use_pairwise,
-        use_bidir=use_bidir,
-        permutations=args.permutations,
-        seed=args.seed,
-        workers=workers,
-        ckpt=ckpt,
-        stage_prefix="",
-        strict_pairwise=False,
-    )
+    try:
+        primary_dossier, primary_rank, per_model_results, pairwise_res = _run_blind_cohort_pipeline(
+            cand=cand,
+            cand_path=cand_path,
+            refs=refs,
+            venue=args.venue,
+            models_to_run=models_to_run,
+            primary_model=primary_spec,
+            use_v2=use_v2,
+            prompt_ver=prompt_ver,
+            max_chars=max_chars,
+            use_vision=use_vision,
+            use_indep=use_indep,
+            use_pairwise=use_pairwise,
+            use_bidir=use_bidir,
+            permutations=args.permutations,
+            seed=args.seed,
+            workers=workers,
+            ckpt=ckpt,
+            stage_prefix="",
+            strict_pairwise=False,
+        )
+    except SubagentTasksPending as pending:
+        return _handle_pending_subagent(pending)
 
     print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
     default_w = DEFAULT_WEIGHTS_V2_JSON if (use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists()) else DEFAULT_WEIGHTS_V1_JSON
@@ -947,28 +1002,32 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         noise_scaling=not getattr(args, "no_noise_scaling", False),
         blinding_audit_passed=True,
         pool_audit=pool_audit,
+        offline_isolation_mode="host_subagent" if is_host_subagent_run else "hard_sandbox",
     )
 
-    oral_comparison = _run_stage2_oral_cohort(
-        args=args,
-        cand=cand,
-        cand_path=cand_path,
-        stage1_refs=refs,
-        refs_dir=refs_dir,
-        prior_yr=prior_yr,
-        cal_pred=cal_pred,
-        models_to_run=models_to_run,
-        use_v2=use_v2,
-        prompt_ver=prompt_ver,
-        max_chars=max_chars,
-        use_vision=use_vision,
-        use_indep=use_indep,
-        use_pairwise=use_pairwise,
-        use_bidir=use_bidir,
-        workers=workers,
-        ckpt=ckpt,
-        recency_offset=recency_offset,
-    )
+    try:
+        oral_comparison = _run_stage2_oral_cohort(
+            args=args,
+            cand=cand,
+            cand_path=cand_path,
+            stage1_refs=refs,
+            refs_dir=refs_dir,
+            prior_yr=prior_yr,
+            cal_pred=cal_pred,
+            models_to_run=models_to_run,
+            use_v2=use_v2,
+            prompt_ver=prompt_ver,
+            max_chars=max_chars,
+            use_vision=use_vision,
+            use_indep=use_indep,
+            use_pairwise=use_pairwise,
+            use_bidir=use_bidir,
+            workers=workers,
+            ckpt=ckpt,
+            recency_offset=recency_offset,
+        )
+    except SubagentTasksPending as pending:
+        return _handle_pending_subagent(pending)
     cal_pred["positioning"] = apply_stage2_strong_accept_gate(
         cal_pred["positioning"], oral_comparison
     )
@@ -1083,7 +1142,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         refs_s = input("   Path to local folder of prior-year accepted PDFs: ").strip()
         refs_dir = Path(refs_s)
 
-    model = input("5. Offline evaluator model (default: codex:gpt-6.2-sol): ").strip() or "codex:gpt-6.2-sol"
+    model = input("5. Offline evaluator model (default: auto): ").strip() or "auto"
     ens = input("6. Optional 2nd model for ensemble (press Enter to skip, e.g. codex:gpt-6.2-astra): ").strip() or None
     out_p = input("7. Output report path (default: ./p_accept_report.pdf): ").strip() or "./p_accept_report.pdf"
 
@@ -1205,7 +1264,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--accept-rate", type=float, default=None, help="Override historical acceptance rate pi_v in (0,1)")
     p_eval.add_argument("--k", type=int, default=10, help="Reference pool size K (default: 10)")
     p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
-    p_eval.add_argument("--model", default="codex:gpt-6.2-sol", help="Offline evaluator spec, e.g. codex:gpt-6.2-sol, openai:<model>, gemini:<model>, deepseek:<model>")
+    p_eval.add_argument(
+        "--model",
+        default="auto",
+        help="Offline evaluator spec (default: auto — prefers codex/API/claude/ollama, falls back to host:subagent)",
+    )
+    p_eval.add_argument(
+        "--subagent-dir",
+        default=None,
+        help="Directory for isolated host-subagent tasks/assets (default: <out_dir>/.p_accept_subagent)",
+    )
     p_eval.add_argument("--ensemble-model", default=None, help="Optional second offline evaluator for 2-model ensembling (e.g., codex:gpt-6.2-astra)")
     p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
@@ -1259,6 +1327,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_skill.add_argument("--home", default=None, help="Optional custom home directory override (useful for testing)")
     p_skill.set_defaults(func=cmd_install_skill)
+
+    p_sub = sub.add_parser(
+        "submit-subagent-results",
+        help="Validate isolated host-subagent JSON responses and import them into CheckpointStore",
+    )
+    p_sub.add_argument("--tasks", required=True, help="Path to tasks.json exported by host-subagent evaluate")
+    p_sub.add_argument("--responses", required=True, help="Path to responses.json keyed by cache_key or task_id")
+    p_sub.add_argument("--checkpoint", default=None, help="Optional CheckpointStore JSONL override")
+    p_sub.set_defaults(
+        func=lambda a: (
+            print(
+                f"Submitted {submit_subagent_results(a.tasks, a.responses, checkpoint_path=a.checkpoint)} "
+                "subagent response(s) to checkpoint."
+            )
+            or 0
+        )
+    )
 
     return p
 

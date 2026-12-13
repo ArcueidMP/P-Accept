@@ -270,6 +270,27 @@ def extract_dossier(
             "overall_technical_severity",
         ]
 
+    if getattr(evaluator, "is_host_subagent", False):
+        evaluator.queue_task(
+            cache_key=cache_key,
+            stage="stage_a",
+            result_field="dossier",
+            system_prompt=sys_p,
+            user_prompt=usr_p,
+            image_paths=eff_images,
+            max_tokens=max_tok,
+            record_template={
+                "model": f"{evaluator.provider}:{evaluator.model}",
+                "vision_used": use_vision,
+            },
+        )
+        return TechnicalDossier(
+            paper_key=paper_key,
+            model=f"{evaluator.provider}:{evaluator.model}",
+            dossier={},
+            vision_used=use_vision,
+        )
+
     resp = evaluator.complete_json(
         sys_p,
         usr_p,
