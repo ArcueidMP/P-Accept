@@ -114,6 +114,12 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 
 ---
 
+## Contributing
+
+Contributions are welcome—especially bug fixes, new venue configurations in `configs/venues.yaml`, preset catalog updates, evaluator adapters, and calibration benchmarks. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) for our **Issue-First Policy**, **Fork & Local Dev Workflow**, **Blinding & Copyright Hygiene**, and **Pre-PR Verification Checklist** before opening a Pull Request.
+
+---
+
 ## Documentation & License
 
 | Resource | Description |
@@ -122,5 +128,6 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 | [`RESULTS.md`](RESULTS.md) | Complete numerical benchmark tables & 95% confidence intervals |
 | [`main_idea.md`](main_idea.md) | Motivation & vision toward calibrated AI-for-Science verification |
 | [`DATA_SOURCES.md`](DATA_SOURCES.md) | Public OpenReview & proceedings dataset reconstruction guide |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Issue-first policy, dev workflow, blinding/copyright standards & pre-PR checklist |
 
 Released under the **MIT License** ([`LICENSE`](LICENSE)). Copyrighted paper texts are never redistributed.
