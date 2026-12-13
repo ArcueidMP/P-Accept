@@ -102,6 +102,7 @@ class TechnicalDossier:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_s: float = 0.0
+    vision_used: bool = False
 
     def veto_score(self) -> float:
         """Numeric veto resistance in [0, 1] (1.0=none/clean, 0.0=fatal flaw)."""
@@ -160,6 +161,27 @@ class TechnicalDossier:
         return asdict(self)
 
 
+def aggregate_stage_a_veto_and_champion(
+    dossiers: list[TechnicalDossier],
+) -> tuple[str | None, str | None]:
+    """Aggregate Stage A fatal_flaw_severity and champion_strength across ensemble dossiers."""
+    if not dossiers:
+        return None, None
+    if len(dossiers) == 1:
+        return (
+            dossiers[0].dossier.get("fatal_flaw_severity"),
+            dossiers[0].dossier.get("champion_strength"),
+        )
+    avg_veto = sum(d.veto_score() for d in dossiers) / len(dossiers)
+    avg_champ = sum(d.champion_score() for d in dossiers) / len(dossiers)
+    # Closest canonical label; break ties conservatively toward stricter veto / weaker champion
+    veto_order = ("fatal", "major", "minor", "none")
+    champ_order = ("none", "weak", "solid", "strong_champion", "best_paper_caliber")
+    best_veto = min(veto_order, key=lambda k: (abs(VETO_SEVERITY_MAP[k] - avg_veto), veto_order.index(k)))
+    best_champ = min(champ_order, key=lambda k: (abs(CHAMPION_STRENGTH_MAP[k] - avg_champ), champ_order.index(k)))
+    return best_veto, best_champ
+
+
 def extract_dossier(
     paper_key: str,
     blind_text: str,
@@ -183,8 +205,14 @@ def extract_dossier(
             if any("cand" in pt or "ref_" in pt for pt in parts_l):
                 raise ValueError(f"Blinding violation: role-revealing image path reached Stage A: {ip}")
 
-    use_vision = bool(image_paths)
-    n_imgs = len(image_paths) if image_paths else 0
+    eval_supports_vision = bool(getattr(evaluator, "supports_vision", True))
+    eff_images: list[str | Path] | None = (
+        [p for p in image_paths if Path(p).exists()]
+        if (image_paths and eval_supports_vision)
+        else None
+    )
+    use_vision = bool(eff_images)
+    n_imgs = len(eff_images) if eff_images else 0
     # Content-hash neutralized text + image count so revised drafts never hit stale dossiers,
     # while unchanged reference PDFs reuse cached dossiers across runs for ~3-5x faster turnaround.
     text_sha = hashlib.sha256(neutral_text.encode("utf-8")).hexdigest()[:16]
@@ -206,6 +234,7 @@ def extract_dossier(
                 prompt_tokens=int(cached.get("prompt_tokens", 0)),
                 completion_tokens=int(cached.get("completion_tokens", 0)),
                 latency_s=float(cached.get("latency_s", 0.0)),
+                vision_used=bool(cached.get("vision_used", use_vision)),
             )
 
     if prompt_version == "v3_full_veto":
@@ -246,8 +275,18 @@ def extract_dossier(
         usr_p,
         temperature=0.0,
         max_tokens=max_tok,
-        image_paths=image_paths,
+        image_paths=eff_images,
     )
+    actual_vision = bool(use_vision and resp.metadata.get("vision_used", True))
+    if use_vision and not actual_vision:
+        cache_key = CheckpointStore.make_key(
+            "dossier_v2",
+            prompt_version,
+            "txt",
+            evaluator.provider,
+            evaluator.model,
+            text_sha,
+        )
     parsed = resp.parsed or {}
     for k in required_str:
         if k not in parsed:
@@ -263,6 +302,7 @@ def extract_dossier(
         prompt_tokens=resp.prompt_tokens,
         completion_tokens=resp.completion_tokens,
         latency_s=resp.latency_s,
+        vision_used=actual_vision,
     )
     if checkpoint is not None:
         checkpoint.put(cache_key, td.to_dict())

@@ -21,6 +21,7 @@ class CodexCLIOfflineEvaluator(BaseOfflineEvaluator):
     """Wraps `codex exec` in strict offline, read-only, empty-dir mode."""
 
     provider = "codex-cli"
+    supports_vision: bool = True
 
     def __init__(self, model: str = "gpt-6-luna", timeout: float = 240.0) -> None:
         self.model = model
@@ -112,6 +113,7 @@ class ClaudeCLIOfflineEvaluator(BaseOfflineEvaluator):
     """Wraps `claude -p --tools ""` in strict zero-tools offline mode."""
 
     provider = "claude-cli"
+    supports_vision: bool = False
 
     def __init__(self, model: str | None = None, timeout: float = 180.0) -> None:
         self.model = model or "default"

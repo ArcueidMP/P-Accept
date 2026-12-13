@@ -307,6 +307,62 @@ class ComparativeRankResult:
         return asdict(self)
 
 
+def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeRankResult:
+    """Aggregate Stage B ComparativeRankResult objects across an ensemble of evaluators."""
+    if not results:
+        raise ValueError("aggregate_rank_results requires at least one result")
+    if len(results) == 1:
+        return results[0]
+
+    dims = list(results[0].dim_percentiles.keys())
+    dim_pcts = {
+        d: float(np.mean([r.dim_percentiles[d] for r in results if d in r.dim_percentiles]))
+        for d in dims
+    }
+    dim_ranks = {
+        d: float(np.mean([r.dim_mean_ranks[d] for r in results if d in r.dim_mean_ranks]))
+        for d in dims
+    }
+    all_ref_keys = list(results[0].ref_mean_ranks_overall.keys()) or list(results[0].ref_ordered_keys)
+    ref_mean_ranks: dict[str, float] = {}
+    for rk in all_ref_keys:
+        vals = [float(r.ref_mean_ranks_overall[rk]) for r in results if rk in r.ref_mean_ranks_overall]
+        if vals:
+            ref_mean_ranks[rk] = round(float(np.mean(vals)), 3)
+    if ref_mean_ranks:
+        ref_ordered_keys = sorted(ref_mean_ranks.keys(), key=lambda k: ref_mean_ranks[k])
+    else:
+        ref_ordered_keys = list(results[0].ref_ordered_keys)
+
+    return ComparativeRankResult(
+        candidate_key=results[0].candidate_key,
+        model=" + ".join(r.model for r in results),
+        k_refs=results[0].k_refs,
+        n_permutations=results[0].n_permutations,
+        dim_percentiles=dim_pcts,
+        dim_mean_ranks=dim_ranks,
+        pl_theta_candidate=float(np.mean([r.pl_theta_candidate for r in results])),
+        pl_margin=float(np.mean([r.pl_margin for r in results])),
+        rel_score_candidate=float(np.mean([r.rel_score_candidate for r in results])),
+        rel_score_ref_mean=float(np.mean([r.rel_score_ref_mean for r in results])),
+        rel_score_ref_std=float(np.mean([r.rel_score_ref_std for r in results])),
+        rel_score_z=float(np.mean([r.rel_score_z for r in results])),
+        perm_std_overall=float(np.mean([r.perm_std_overall for r in results])),
+        per_perm_overall_pct=[
+            float(np.mean([r.per_perm_overall_pct[i] for r in results if i < len(r.per_perm_overall_pct)]))
+            for i in range(max((len(r.per_perm_overall_pct) for r in results), default=0))
+        ],
+        candidate_rationales=list(results[0].candidate_rationales),
+        ref_ordered_keys=ref_ordered_keys,
+        ref_mean_ranks_overall=ref_mean_ranks,
+        champion_delta=float(np.mean([r.champion_delta for r in results])),
+        veto_delta=float(np.mean([r.veto_delta for r in results])),
+        total_prompt_tokens=sum(r.total_prompt_tokens for r in results),
+        total_completion_tokens=sum(r.total_completion_tokens for r in results),
+        total_latency_s=round(sum(r.total_latency_s for r in results), 3),
+    )
+
+
 def fit_plackett_luce(
     rankings: list[list[int]],
     n_items: int,
@@ -1067,4 +1123,76 @@ def run_direct_pairwise_verification(
         bidirectional=bidirectional,
         swap_consistency_rate=float(consistent_cnt / n_a),
         total_latency_s=round(total_lat, 3),
+    )
+
+
+def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPairwiseResult:
+    """Aggregate Stage C DirectPairwiseResult objects across an ensemble of evaluators."""
+    if not results:
+        raise ValueError("aggregate_pairwise_results requires at least one result")
+    if len(results) == 1:
+        return results[0]
+
+    anchor_keys = list(results[0].anchor_keys)
+    by_model_key: list[dict[str, dict[str, Any]]] = [
+        {str(d.get("ref_key")): d for d in r.anchor_details if d.get("ref_key")}
+        for r in results
+    ]
+
+    def _win_credit(d: dict[str, Any]) -> float:
+        out = d.get("outcome")
+        if out == "WIN" or (out is None and d.get("cand_won")):
+            return 1.0
+        if out == "TIE":
+            return 0.5
+        return 0.0
+
+    merged_details: list[dict[str, Any]] = []
+    for rk in anchor_keys:
+        ds = [m[rk] for m in by_model_key if rk in m]
+        if not ds:
+            continue
+        mean_margin = round(float(np.mean([float(d.get("cand_margin", 0.0)) for d in ds])), 3)
+        avg_credit = sum(_win_credit(d) for d in ds) / len(ds)
+        if avg_credit > 0.5:
+            outcome = "WIN"
+            cand_won = True
+        elif avg_credit < 0.5:
+            outcome = "LOSS"
+            cand_won = False
+        else:
+            outcome = "TIE"
+            cand_won = False
+
+        entry: dict[str, Any] = {
+            "ref_key": rk,
+            "bidirectional": all(bool(d.get("bidirectional", False)) for d in ds),
+            "cand_won": cand_won,
+            "outcome": outcome,
+            "position_consistent": all(bool(d.get("position_consistent", True)) for d in ds),
+            "cand_margin": mean_margin,
+            "advocate_cand": ds[0].get("advocate_cand", ""),
+            "skeptic_cand": ds[0].get("skeptic_cand", ""),
+            "verdict_reason": ds[0].get("verdict_reason", ""),
+        }
+        if all("margin_cand_first" in d and "margin_ref_first" in d for d in ds):
+            entry["margin_cand_first"] = round(
+                float(np.mean([float(d["margin_cand_first"]) for d in ds])), 2
+            )
+            entry["margin_ref_first"] = round(
+                float(np.mean([float(d["margin_ref_first"]) for d in ds])), 2
+            )
+        merged_details.append(entry)
+
+    return DirectPairwiseResult(
+        candidate_key=results[0].candidate_key,
+        model=" + ".join(r.model for r in results),
+        n_anchors=results[0].n_anchors,
+        pw_win_rate=float(np.mean([r.pw_win_rate for r in results])),
+        pw_margin_mean=float(np.mean([r.pw_margin_mean for r in results])),
+        anchor_keys=anchor_keys,
+        anchor_details=merged_details,
+        bidirectional=all(r.bidirectional for r in results),
+        swap_consistency_rate=float(np.mean([r.swap_consistency_rate for r in results])),
+        total_latency_s=round(sum(r.total_latency_s for r in results), 3),
     )
