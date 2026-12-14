@@ -173,6 +173,19 @@ def classify_evaluator_model(spec: str | None) -> dict[str, Any]:
             ),
         }
 
+    # Ollama's `deepseek-r1` tags (latest, 1.5b-70b) are DeepSeek-R1-Distill models; only `671b` is the full model.
+    ollama_name, _, ollama_tag = model_part.partition(":")
+    if low.startswith("ollama:") and ollama_name == "deepseek-r1" and not ollama_tag.startswith("671b"):
+        return {
+            "spec": raw,
+            "tier": "weak",
+            "blocked": True,
+            "reason": (
+                f"'{raw}' matches a lightweight/distilled model tier (Ollama deepseek-r1 tags other than 671b "
+                "are DeepSeek-R1-Distill models) which is blocked by the pre-flight capability gate"
+            ),
+        }
+
     if model_part in _OPAQUE_EXACT_MODELS:
         return {
             "spec": raw,
