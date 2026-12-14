@@ -303,6 +303,8 @@ def format_report_markdown(
             f"| **Stage 2 Top-Tier Standing** | **{oral_summary(oral_comparison)}** | "
             f"Benchmarked in parallel against disjoint top-tier peers (does not recalibrate $P(\\text{{Accept}})$){s2_al_note} |"
         )
+    elif oral_comparison and oral_summary(oral_comparison):
+        lines.append(f"| **Stage 2 Top-Tier Standing** | **N/A** | {oral_summary(oral_comparison)} |")
 
     lines.extend(
         [
