@@ -424,6 +424,14 @@ def fit_plackett_luce(
     return theta
 
 
+def _canonical_paper_id(item: Any, expected_set: set[str]) -> str:
+    """Map '[Paper_01]' / 'Paper 01' style IDs onto the anonymous ID they name."""
+    s = str(item).strip().strip("[]() ")
+    if s not in expected_set and s.replace(" ", "_") in expected_set:
+        s = s.replace(" ", "_")
+    return s
+
+
 def _sanitize_ranking_list(
     raw_list: Any,
     expected_ids: list[str],
@@ -436,9 +444,7 @@ def _sanitize_ranking_list(
     cleaned: list[str] = []
     if isinstance(raw_list, list):
         for item in raw_list:
-            s = str(item).strip().strip("[]() ")
-            if s not in expected_set and s.replace(" ", "_") in expected_set:
-                s = s.replace(" ", "_")
+            s = _canonical_paper_id(item, expected_set)
             if s in expected_set and s not in seen:
                 cleaned.append(s)
                 seen.add(s)
@@ -812,7 +818,8 @@ def run_comparative_ranking(
                 per_perm_overall_pct.append(pct)
 
         # Extract relative scores
-        rel_obj = parsed.get("relative_scores") or {}
+        id_set = set(anon_ids)
+        rel_obj = {_canonical_paper_id(k, id_set): v for k, v in (parsed.get("relative_scores") or {}).items()}
         cand_aid = idx_to_anon[0]
         try:
             c_score = float(rel_obj.get(cand_aid, 6.5))
@@ -829,7 +836,7 @@ def run_comparative_ranking(
                 r_scores.append(6.5)
         ref_rel_scores_all.append(r_scores)
 
-        rat_obj = parsed.get("brief_rationales") or {}
+        rat_obj = {_canonical_paper_id(k, id_set): v for k, v in (parsed.get("brief_rationales") or {}).items()}
         if cand_aid in rat_obj and isinstance(rat_obj[cand_aid], str):
             cand_rationales.append(rat_obj[cand_aid])
 
