@@ -211,8 +211,9 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                 )
             except Exception as exc:
                 last_err = exc
+                # extract_json_object raises ValueError quoting the model reply; only API errors drive the fallbacks
+                err_str = "" if isinstance(exc, ValueError) else str(exc).lower()
                 # If response_format caused a 400 on a provider/model, fall back cleanly on next retry
-                err_str = str(exc).lower()
                 if "response_format" in err_str or "json_object" in err_str:
                     self.use_response_format = False
                 if send_images and any(
