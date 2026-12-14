@@ -246,6 +246,21 @@ _ZH_FLAW_LABELS = {
     "fatal": "致命缺陷",
 }
 
+_ZH_AWARD_NAMES = {
+    "best paper": "最佳论文",
+    "best paper nominee": "最佳论文提名",
+    "best paper nomination": "最佳论文提名",
+    "outstanding paper": "杰出论文",
+}
+
+
+def _zh_award_name(award_name: str) -> str:
+    """Translate a peer's award name for the Chinese PDF, keeping unlisted awards in English."""
+    low = award_name.lower()
+    if "mention" in low or "runner" in low:
+        return "荣誉提名"
+    return _ZH_AWARD_NAMES.get(low, award_name)
+
 
 def _render_positioning_scurve_svg(
     p_main_pct: float,
@@ -821,7 +836,7 @@ def _oral_stage2_html(
         aw_nm = str(rmeta.get("award_name") or "").strip()
         if t_raw == "award":
             if zh:
-                return "最佳/获奖" if not aw_nm else ("荣誉提名" if "mention" in aw_nm.lower() or "runner" in aw_nm.lower() else "最佳论文")
+                return "最佳/获奖" if not aw_nm else _zh_award_name(aw_nm)
             return aw_nm or "Best / Award"
         if zh:
             return {"oral": "口头报告", "spotlight": "Spotlight"}.get(t_raw, cohort_lbl)
