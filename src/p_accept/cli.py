@@ -148,13 +148,18 @@ def lookup_venue_accept_rate(venue: str, year: int | None = None, venues_yaml: P
     return lookup_venue_params(venue, year=year, venues_yaml=venues_yaml)[0]
 
 
+def _first_line_title(text: str) -> str:
+    return next((line.strip().lstrip("# ").strip() for line in text.splitlines() if line.strip()), "")
+
+
 def _load_candidate(path: Path) -> RawPaper:
     if path.suffix.lower() == ".pdf":
         return blind_pdf_file(path, paper_id=f"CAND_{path.stem}", label="candidate")
     text = path.read_text(encoding="utf-8")
+    title = _first_line_title(text) if path.suffix.lower() in {".txt", ".md"} else ""
     return RawPaper(
         paper_id=f"CAND_{path.stem}",
-        title=path.stem,
+        title=title or path.stem,
         raw_text=text,
         source_path=str(path),
         label="candidate",
@@ -213,11 +218,7 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
         abstract, _, _ = _strip_preamble_keep_from_abstract(candidate.raw_text, title=title)
         query_text = abstract or candidate.raw_text
     elif path.suffix.lower() in {".txt", ".md"}:
-        title = next(
-            (line.strip().lstrip("# ").strip()
-             for line in candidate.raw_text.splitlines() if line.strip()),
-            "",
-        )
+        title = _first_line_title(candidate.raw_text)
     if getattr(args, "oral_only", False):
         preset, matches, _ = search_oral_peers(
             candidate,
