@@ -23,7 +23,7 @@ def _make_pdf(path: Path, text: str, n_pages: int = 5) -> Path:
     doc = pymupdf.open()
     for i in range(n_pages):
         pg = doc.new_page()
-        pg.insert_text((72, 72), f"Page {i + 1}\n{text}")
+        pg.insert_text((72, 72), f"Page {i + 1}: {text}")
     doc.save(str(path))
     doc.close()
     return path
@@ -125,7 +125,7 @@ def test_reference_pool_audit_catches_duplicates_short_self_and_offtopic(tmp_pat
     # Off-topic pool of 10 distinct long PDFs should fail same-field relevance check
     offtopic_refs = []
     for i in range(10):
-        txt = f"Medieval botanical taxonomy orchid petal pollination soil agriculture cultivar number {i}"
+        txt = f"Medieval botanical taxonomy orchid petal pollination soil agriculture cultivar{i}"
         p = _make_pdf(tmp_path / f"off_{i}.pdf", txt, n_pages=6)
         offtopic_refs.append(RawPaper(paper_id=f"off_{i}", title=f"Botany {i}", raw_text=txt, source_path=str(p)))
     res_off = audit_reference_pool(cand, offtopic_refs, required_k=10, ref_selection="topic_matched")
