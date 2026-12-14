@@ -45,12 +45,14 @@ Ensure the `p-accept` Python package is installed in the workspace (or run from 
 uv pip install -e .
 ```
 
-Pick one strict-offline evaluator backend (default `--model auto` prefers hard-isolated local CLIs/APIs in order: `codex:*` → `GEMINI_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` → `claude:*` → local `ollama:*`, and **automatically falls back to `host:subagent`** using isolated subagents when none are available):
+Honor the user's evaluator choice. In Claude Code, Gemini/Antigravity, Cursor and other non-Codex hosts, **replace `--model auto` in Step 2 with `--model host`** by default, even if the shell hides agent session markers. Use `--model host:<model>` when you know the isolated subagent's model name. If isolated subagents are unavailable, ask before using another provider's CLI or API quota.
+
+`--model auto` uses isolated host subagents when `P_ACCEPT_HOST_MODEL` is set or a supported non-Codex agent session is detected. Otherwise it tries Codex, configured API keys, Claude CLI and local Ollama in order, then falls back to `host:subagent`.
 - **Recommended frontier evaluator models:** **GPT 6.3 Astra**, **GPT 6.2 Sol**, **Gemini 4 Neon**, **Gemini 4 Carbon**, **Opus 5.5**, and **Fable 5.2**.
-- `codex:<model>` — Codex CLI with your ChatGPT login (e.g., `codex:gpt-6.3-astra` or `codex:gpt-6.2-sol`; optional 2-model ensemble via `--ensemble-model`; runs in an empty read-only temp dir with `web_search="disabled"`)
+- `codex:<model>` — Codex CLI with your ChatGPT login (e.g., `codex:gpt-6.3-astra` or `codex:gpt-6.2-sol`). Runs in an empty read-only temp dir with web search disabled, user config ignored and `--codex-reasoning-effort medium` by default.
 - `openai:<model>`, `gemini:<model>`, `deepseek:<model>` — set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `DEEPSEEK_API_KEY`
 - `ollama:<model>` — local model
-- `host:<model>` — explicit host-subagent isolated mode (for GUI harnesses without CLI/API setup; warn the user if the host session uses a lightweight/fast model rather than a frontier model)
+- `host:<model>` — isolated host subagents. Warn the user if the host session uses a lightweight/fast model.
 
 The shipped v2.7 calibrators (`references/calibration_weights.json` Dawes equal-weight Core6 listwise calibrator fitted on $N=200$ topic-matched ICLR 2023 papers + `references/calibration_weights_v25_pairwise_sol.json` equal-weight pairwise calibrator fitted on $N=120$ ICLR 2023 pairwise matchups) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues.
 
@@ -108,7 +110,7 @@ p-accept evaluate \
   --out ./p_accept_report.pdf
 ```
 
-*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. For high-stakes submissions, you may add `--ensemble-model codex:gpt-6.2-astra` for 2-model ensembling. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
+*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. Add a second evaluator such as `--ensemble-model codex:gpt-6.2-astra` only if the user chose that backend for an ensemble. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
 
 **If `p-accept evaluate` runs in `host-subagent` mode (exit code `3`):**
 1. Never evaluate directly inside the main chat session, and **never** expose candidate filenames, `refs_dir` paths, reference titles, or `sealed_manifest.json` to any subagent.

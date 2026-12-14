@@ -111,7 +111,9 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 
 **Recommended Evaluator Models:** **GPT 6.3 Astra**, **GPT 6.2 Sol**, **Gemini 4 Neon**, **Gemini 4 Carbon**, **Opus 5.5**, and **Fable 5.2**. Known lightweight, distilled, or `<30B` local models (`mini`, `nano`, `flash`, `haiku`, `lite`, `distill`) are blocked pre-flight and require explicit authorization via `--allow-weak-model "<reason>"`.
 
-*Supports offline backends `codex:*`, `openai:*`, `gemini:*`, `claude:*`, `deepseek:*`, and `ollama:*`.*
+By default, **`--model auto`** uses isolated host subagents when it detects Claude Code, Gemini CLI, Antigravity or Cursor. If your host hides its session markers, pass `--model host` or set `P_ACCEPT_HOST_MODEL` to the host model name. Otherwise auto tries Codex, API keys, Claude CLI and Ollama, then falls back to host subagents.
+
+An explicit `--model` (`host:*`, `codex:*`, `openai:*`, `gemini:*`, `claude:*`, `deepseek:*` or `ollama:*`) takes precedence and may use that provider's quota. **Codex CLI** evaluations ignore your personal Codex config and default to `medium` reasoning. To change the level, pass a value your model supports, such as `--codex-reasoning-effort high`.
 
 ---
 

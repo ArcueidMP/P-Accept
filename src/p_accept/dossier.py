@@ -220,8 +220,7 @@ def extract_dossier(
         "dossier_v2",
         prompt_version,
         image_hashes or "txt",
-        evaluator.provider,
-        evaluator.model,
+        *CheckpointStore.evaluator_key_parts(evaluator),
         text_sha,
     )
     if checkpoint is not None:
@@ -304,8 +303,7 @@ def extract_dossier(
             "dossier_v2",
             prompt_version,
             "txt",
-            evaluator.provider,
-            evaluator.model,
+            *CheckpointStore.evaluator_key_parts(evaluator),
             text_sha,
         )
     parsed = resp.parsed or {}

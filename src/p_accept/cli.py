@@ -48,6 +48,7 @@ from p_accept.evaluators import (
     resolve_evaluator_spec,
     submit_subagent_results,
 )
+from p_accept.evaluators.cli_adapters import CODEX_REASONING_EFFORTS
 from p_accept.fetchers import (
     extract_candidate_topic_query,
     fetch_arxiv_references,
@@ -517,6 +518,7 @@ def _run_blind_cohort_pipeline(
     stage_prefix: str = "",
     strict_pairwise: bool = False,
     post_stage_b_sanity: dict[str, Any] | None = None,
+    codex_reasoning_effort: str | None = None,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -529,7 +531,11 @@ def _run_blind_cohort_pipeline(
 
     evaluators_by_spec: dict[str, BaseOfflineEvaluator] = {}
     for m_spec in models_to_run:
-        if m_spec not in evaluators_by_spec:
+        if m_spec in evaluators_by_spec:
+            continue
+        if codex_reasoning_effort and m_spec.lower().startswith(("codex:", "codex-cli:")):
+            evaluators_by_spec[m_spec] = create_evaluator(m_spec, reasoning_effort=codex_reasoning_effort)
+        else:
             evaluators_by_spec[m_spec] = create_evaluator(m_spec)
 
     want_vision = use_vision and cand_path.suffix.lower() == ".pdf"
@@ -761,6 +767,7 @@ def _run_stage2_oral_cohort(
             ckpt=ckpt,
             stage_prefix="[Stage 2] ",
             strict_pairwise=True,
+            codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
         )
     except SubagentTasksPending:
         raise
@@ -1157,6 +1164,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             stage_prefix="",
             strict_pairwise=True,
             post_stage_b_sanity=sanity_ctx,
+            codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1573,7 +1581,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument(
         "--model",
         default="auto",
-        help="Offline evaluator spec (default: auto — prefers codex/API/claude/ollama, falls back to host:subagent)",
+        help=(
+            "Offline evaluator (default: auto). Use host for isolated subagents or a specific "
+            "backend such as codex:gpt-6.2-sol. Auto prefers host for detected non-Codex agents "
+            "or P_ACCEPT_HOST_MODEL, otherwise Codex, API keys, Claude, Ollama, then host."
+        ),
+    )
+    p_eval.add_argument(
+        "--codex-reasoning-effort",
+        choices=CODEX_REASONING_EFFORTS,
+        help="Reasoning effort for Codex CLI evaluations (default: medium, ignores user config)",
     )
     p_eval.add_argument(
         "--subagent-dir",

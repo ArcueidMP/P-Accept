@@ -110,7 +110,9 @@ p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
 
 **推荐评估模型：** **GPT 6.3 Astra**、**GPT 6.2 Sol**、**Gemini 4 Neon**、**Gemini 4 Carbon**、**Opus 5.5**、**Fable 5.2**。已知轻量、蒸馏或 `<30B` 本地小模型（`mini`、`nano`、`flash`、`haiku`、`lite`、`distill`）会在推理前被自动拦截，用户显式放行须提供 `--allow-weak-model "<reason>"`。
 
-*支持严格离线后端：`codex:*`、`openai:*`、`gemini:*`、`claude:*`、`deepseek:*` 与 `ollama:*`。*
+默认的 **`--model auto`** 检测到 Claude Code、Gemini CLI、Antigravity 或 Cursor 会话时，优先使用宿主的隔离子代理。若宿主没有传递会话标记，可传入 `--model host` 或将 `P_ACCEPT_HOST_MODEL` 设为宿主模型名。其余情况下，自动模式依次尝试 Codex、API 密钥、Claude CLI 和 Ollama，最后回退到宿主子代理。
+
+显式指定的 `--model`（`host:*`、`codex:*`、`openai:*`、`gemini:*`、`claude:*`、`deepseek:*` 或 `ollama:*`）优先级最高，可能消耗对应服务的额度。**Codex CLI** 评估会忽略个人配置，默认使用 `medium` 推理档位。可用 `--codex-reasoning-effort high` 等参数切换到模型支持的其他档位。
 
 ---
 

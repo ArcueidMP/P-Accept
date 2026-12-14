@@ -98,6 +98,11 @@ class CheckpointStore:
         payload = json.dumps(parts, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
+    @staticmethod
+    def evaluator_key_parts(evaluator: BaseOfflineEvaluator) -> tuple[str, ...]:
+        """Keep the provider/model key unless an adapter supplies extra settings."""
+        return (evaluator.provider, evaluator.model, *getattr(evaluator, "cache_options", ()))
+
     def get(self, key: str) -> dict[str, Any] | None:
         with self._lock:
             return self._cache.get(key)

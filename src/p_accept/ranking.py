@@ -537,8 +537,7 @@ def run_comparative_ranking(
         cache_key = CheckpointStore.make_key(
             "rank_perm_v2",
             prompt_version,
-            evaluator.provider,
-            evaluator.model,
+            *CheckpointStore.evaluator_key_parts(evaluator),
             block_sha,
             perm_idx,
         )
@@ -565,8 +564,7 @@ def run_comparative_ranking(
                 "rank_dim_fork_v1",
                 prompt_version,
                 dim,
-                evaluator.provider,
-                evaluator.model,
+                *CheckpointStore.evaluator_key_parts(evaluator),
                 spec["block_sha"],
                 spec["perm_idx"],
             )
@@ -930,7 +928,7 @@ def evaluate_naive_absolute(
         raise ValueError(f"condition must be 'blind' or 'owner', got {condition!r}")
 
     cache_key = CheckpointStore.make_key(
-        "naive_abs", prompt_version, condition, venue, evaluator.provider, evaluator.model, paper_key
+        "naive_abs", prompt_version, condition, venue, *CheckpointStore.evaluator_key_parts(evaluator), paper_key
     )
     if checkpoint is not None:
         cached = checkpoint.get(cache_key)
@@ -1091,8 +1089,7 @@ def run_direct_pairwise_verification(
             ck = CheckpointStore.make_key(
                 "direct_pw_v2",
                 prompt_version,
-                evaluator.provider,
-                evaluator.model,
+                *CheckpointStore.evaluator_key_parts(evaluator),
                 cand_sha,
                 ref_sha,
                 cand_is_a,

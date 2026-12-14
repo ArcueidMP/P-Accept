@@ -28,8 +28,8 @@ def _make_pdf(path: Path, text: str, n_pages: int = 6) -> Path:
 def test_resolve_evaluator_spec_priority_and_host_fallback(tmp_path: Path) -> None:
     # Explicit specs
     assert resolve_evaluator_spec("codex:gpt-6.3-astra")[0] == "codex:gpt-6.3-astra"
-    assert resolve_evaluator_spec("host")[0] == "host:subagent"
-    assert resolve_evaluator_spec("host:auto")[0] == "host:subagent"
+    assert resolve_evaluator_spec("host", env={})[0] == "host:subagent"
+    assert resolve_evaluator_spec("host:auto", env={})[0] == "host:subagent"
     assert resolve_evaluator_spec("host:gemini-4-hydrogen")[0] == "host:gemini-4-hydrogen"
 
     # 1. Authenticated codex CLI wins over API keys / claude / ollama
@@ -102,6 +102,55 @@ def test_resolve_evaluator_spec_priority_and_host_fallback(tmp_path: Path) -> No
     assert isinstance(create_evaluator("host:gemini-4-hydrogen"), HostSubagentOfflineEvaluator)
 
 
+def _unexpected_probe(*args, **kwargs):
+    pytest.fail("Host sessions must not probe a different backend")
+
+
+@pytest.mark.parametrize(("marker", "value"), [
+    ("CLAUDECODE", "1"),
+    ("CLAUDE_CODE", "1"),
+    ("CLAUDE_CODE_SESSION_ID", "session-id"),
+    ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+    ("GEMINI_CLI", "1"),
+    ("ANTIGRAVITY_AGENT", "1"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "conversation-id"),
+    ("ANTIGRAVITY_CLI_ALIAS", "agy"),
+    ("CURSOR_AGENT", "1"),
+    ("CURSOR_TRACE_ID", "trace-id"),
+    ("CURSOR_EXTENSION_HOST_ROLE", "agent-exec"),
+])
+def test_auto_prefers_host_before_any_backend_probe(marker, value, tmp_path):
+    env = {marker: value, "GEMINI_API_KEY": "configured", "P_ACCEPT_CODEX_MODEL": "gpt-6.3-astra"}
+    spec, reason = resolve_evaluator_spec(
+        "auto", env=env, which_fn=_unexpected_probe, run_fn=_unexpected_probe,
+        ollama_probe_fn=_unexpected_probe, home=tmp_path,
+    )
+    assert spec == "host:subagent"
+    assert marker in reason
+    assert resolve_evaluator_spec("codex:gpt-6.2-sol", env=env)[0] == "codex:gpt-6.2-sol"
+
+
+def test_false_markers_and_ordinary_terminals_preserve_codex_discovery():
+    env = {
+        "CLAUDECODE": "0", "GEMINI_CLI": "False", "CURSOR_AGENT": "off",
+        "CURSOR_EXTENSION_HOST_ROLE": "extension-host", "TERM_PROGRAM": "vscode",
+        "P_ACCEPT_HOST_MODEL": "  ", "P_ACCEPT_CODEX_MODEL": "gpt-6.3-astra",
+    }
+    spec, _ = resolve_evaluator_spec(
+        "auto", env=env, which_fn=lambda cmd: "/usr/bin/codex",
+        run_fn=lambda cmd, **kw: SimpleNamespace(returncode=0),
+    )
+    assert spec == "codex:gpt-6.3-astra"
+
+
+def test_configured_host_model_wins_only_for_auto_and_host_aliases():
+    env = {"P_ACCEPT_HOST_MODEL": " gemini-4-neon ", "OPENAI_API_KEY": "configured"}
+    for requested in (None, "auto", "host", "subagent:auto"):
+        assert resolve_evaluator_spec(requested, env=env, which_fn=_unexpected_probe)[0] == "host:gemini-4-neon"
+    for explicit in ("host:opus", "gemini:gemini-2.5-pro", "codex:gpt-6.2-sol"):
+        assert resolve_evaluator_spec(explicit, env=env)[0] == explicit
+
+
 def _solve_subagent_task(task: dict) -> dict:
     stage = task["stage"]
     usr = task["user_prompt"]
@@ -154,12 +203,13 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
     import p_accept.cli as cli_mod
     import p_accept.oral as oral_mod
 
-    # Force `--model auto` to resolve to `host:subagent` (simulating a clean GUI user without CLI/API keys)
-    monkeypatch.setattr(
-        cli_mod,
-        "resolve_evaluator_spec",
-        lambda spec=None: ("host:gemini-4-hydrogen", "no local CLI or API key backend detected"),
-    )
+    def resolve_in_host(spec):
+        return resolve_evaluator_spec(
+            spec, env={"P_ACCEPT_HOST_MODEL": "gemini-4-hydrogen"}, home=tmp_path,
+            which_fn=_unexpected_probe, ollama_probe_fn=_unexpected_probe,
+        )
+
+    monkeypatch.setattr(cli_mod, "resolve_evaluator_spec", resolve_in_host)
     monkeypatch.setattr(oral_mod, "MIN_PEER_PAGES", 4, raising=False)
 
     cand_pdf = _make_pdf(

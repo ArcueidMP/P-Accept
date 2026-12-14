@@ -515,7 +515,13 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
         "codex:model-a": eval_a,
         "claude:model-b": eval_b,
     }
-    monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec: registry[spec])
+    created = []
+
+    def scripted_evaluator(spec, *, reasoning_effort=None):
+        created.append((spec, reasoning_effort))
+        return registry[spec]
+
+    monkeypatch.setattr(cli_mod, "create_evaluator", scripted_evaluator)
     # Ensure Stage 2 runs offline with our local oral_dir
     monkeypatch.setattr(oral_mod, "MIN_PEER_PAGES", 4, raising=False)
 
@@ -541,6 +547,8 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
             "codex:model-a",
             "--ensemble-model",
             "claude:model-b",
+            "--codex-reasoning-effort",
+            "high",
             "--no-cache",
             "--no-pdf",
             "--workers",
@@ -550,6 +558,7 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
         ]
     )
     assert rc == 0
+    assert created == [("codex:model-a", "high"), ("claude:model-b", None)] * 2
 
     # 1. Vision sent ONLY to eval_a (supports_vision=True) and NOT to eval_b (supports_vision=False)
     assert all(imgs for imgs in eval_a.stage_a_images)

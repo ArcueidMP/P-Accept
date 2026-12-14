@@ -16,6 +16,9 @@ from typing import Any
 
 from p_accept.evaluators.base import BaseOfflineEvaluator, EvalResponse, extract_json_object
 
+DEFAULT_CODEX_EFFORT = "medium"
+CODEX_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+
 
 class CodexCLIOfflineEvaluator(BaseOfflineEvaluator):
     """Wraps `codex exec` in strict offline, read-only, empty-dir mode."""
@@ -23,9 +26,23 @@ class CodexCLIOfflineEvaluator(BaseOfflineEvaluator):
     provider = "codex-cli"
     supports_vision: bool = True
 
-    def __init__(self, model: str = "gpt-6-luna", timeout: float = 240.0) -> None:
+    def __init__(
+        self,
+        model: str = "gpt-6-luna",
+        timeout: float = 240.0,
+        *,
+        reasoning_effort: str | None = None,
+    ) -> None:
         self.model = model
         self.timeout = timeout
+        self.reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CODEX_EFFORT
+        if self.reasoning_effort not in CODEX_REASONING_EFFORTS:
+            raise ValueError(f"Invalid Codex reasoning effort: {self.reasoning_effort!r}")
+
+    @property
+    def cache_options(self) -> tuple[str, ...]:
+        # Keep existing checkpoints usable by default. Opt-in efforts get separate entries.
+        return () if self.reasoning_effort == DEFAULT_CODEX_EFFORT else (self.reasoning_effort,)
 
     def complete_json(
         self,
@@ -52,6 +69,7 @@ class CodexCLIOfflineEvaluator(BaseOfflineEvaluator):
                     "codex",
                     "exec",
                     "--ephemeral",
+                    "--ignore-user-config",
                     "--skip-git-repo-check",
                     "--sandbox",
                     "read-only",
@@ -59,11 +77,11 @@ class CodexCLIOfflineEvaluator(BaseOfflineEvaluator):
                     self.model,
                     "-c",
                     'web_search="disabled"',
+                    "-c",
+                    f'model_reasoning_effort="{self.reasoning_effort}"',
                     "-o",
                     str(out_file),
                 ]
-                if self.model == "gpt-6.3-astra":
-                    cmd.extend(["--ignore-user-config", "-c", 'model_reasoning_effort="medium"'])
                 for feature in ("apps", "plugins", "shell_tool", "unified_exec", "multi_agent"):
                     cmd.extend(["--disable", feature])
                 if image_paths:

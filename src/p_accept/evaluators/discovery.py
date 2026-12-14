@@ -11,6 +11,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+# Markers set on agent-run commands. Installed CLIs, IDE terminals and API keys
+# alone do not identify the agent that invoked us.
+NON_CODEX_HOST_MARKERS = (
+    "CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
+    "GEMINI_CLI",
+    "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_CLI_ALIAS",
+    "CURSOR_AGENT", "CURSOR_TRACE_ID",
+)
+
 # Ordered API-key backends checked when no authenticated Codex CLI is available.
 API_BACKEND_DEFAULTS: tuple[tuple[str, str, str, str], ...] = (
     ("gemini", "GEMINI_API_KEY", "gemini:gemini-2.5-pro", "P_ACCEPT_GEMINI_MODEL"),
@@ -60,7 +69,8 @@ def resolve_evaluator_spec(
 ) -> tuple[str, str]:
     """Resolve `--model` into a concrete evaluator spec and a human-readable selection reason.
 
-    Priority when `spec` is None or `'auto'`:
+    A configured P_ACCEPT_HOST_MODEL or recognized non-Codex agent session
+    uses isolated host subagents before any discovery. Otherwise auto tries:
       1. Authenticated `codex` CLI (`codex login status`) -> `codex:gpt-6.2-sol`
       2. Configured API key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`)
       3. Installed `claude` CLI (`claude --version`) -> `claude:default`
@@ -70,14 +80,21 @@ def resolve_evaluator_spec(
     eff_env = os.environ if env is None else env
     raw = (spec or "auto").strip()
     low = raw.lower()
+    host_model = (eff_env.get("P_ACCEPT_HOST_MODEL") or "").strip()
 
     if low in ("host", "host:auto", "subagent", "subagent:auto"):
-        override = (eff_env.get("P_ACCEPT_HOST_MODEL") or "").strip()
-        model_name = override or "subagent"
-        return f"host:{model_name}", "explicit host subagent mode"
+        return f"host:{host_model or 'subagent'}", "explicit host subagent mode"
 
     if low != "auto":
         return raw, "explicit model spec"
+
+    if host_model:
+        return f"host:{host_model}", "host model selected by P_ACCEPT_HOST_MODEL"
+    for marker in NON_CODEX_HOST_MARKERS:
+        if (eff_env.get(marker) or "").strip().lower() not in ("", "0", "false", "no", "off"):
+            return "host:subagent", f"{marker} detected, using isolated host subagents"
+    if eff_env.get("CURSOR_EXTENSION_HOST_ROLE") == "agent-exec":
+        return "host:subagent", "CURSOR_EXTENSION_HOST_ROLE=agent-exec, using isolated host subagents"
 
     # 1. Authenticated Codex CLI
     if which_fn("codex"):
@@ -123,8 +140,7 @@ def resolve_evaluator_spec(
         return f"ollama:{ollama_tag}", "running local Ollama server detected"
 
     # 5. Seamless fallback to host agent's built-in model via isolated subagents
-    host_model = (eff_env.get("P_ACCEPT_HOST_MODEL") or "").strip() or "subagent"
     return (
-        f"host:{host_model}",
+        "host:subagent",
         "no local CLI or API key backend detected; falling back to isolated host subagent mode",
     )
