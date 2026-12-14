@@ -145,3 +145,14 @@ venues:
     default_accept_rate: 0.190
     noise_ratio_v: 2.20
     n_reviewers: 4.5
+  MICCAI:
+    full_name: "International Conference on Medical Image Computing and Computer-Assisted Intervention"
+    domain: "medical_imaging"
+    open_review: false
+    default_accept_rate: 0.265
+    noise_ratio_v: 2.60  # Interim estimate aligned with 3-reviewer vision/HCI venues
+    n_reviewers: 3.0
+    by_year:
+      2024: {accept_rate: 0.308, note: "Official MICCAI 2024 Springer LNCS / Program Book (857/2781 reviewed submissions)"}
+      2025: {accept_rate: 0.298, note: "Official MICCAI 2025 Springer LNCS / Program Book (1027/3447 reviewed; 27.9% of 3677 submitted)"}
+      2026: {accept_rate: 0.265, note: "Official MICCAI 2026 Program Book p.4 (1167/4402 reviewed, ~27% official; 25.4% of 4601 submitted)"}
