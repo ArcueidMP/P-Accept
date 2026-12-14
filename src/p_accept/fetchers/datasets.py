@@ -633,7 +633,7 @@ def fetch_openalex_references(
     headers = {"User-Agent": "P-Accept/0.2.5 (mailto:p-accept-research@users.noreply.github.com)"}
 
     # Step 1: Resolve primary main-track OpenAlex source ID (avoiding workshops/companion/sub-venues)
-    full_name, src_id = _resolve_primary_openalex_source(venue, headers=headers, venues_yaml=venues_yaml)
+    _, src_id = _resolve_primary_openalex_source(venue, headers=headers, venues_yaml=venues_yaml)
 
     # Step 2: Query OpenAlex works for that primary source + year (same-field search when topic is provided)
     works: list[dict[str, Any]] = []
@@ -642,18 +642,6 @@ def fetch_openalex_references(
         w_url = f"https://api.openalex.org/works?filter={urllib.parse.quote(filt)}&per-page={min(100, max(50, count * 5))}"
         if topic.strip():
             w_url += f"&search={urllib.parse.quote(topic.strip())}"
-        try:
-            with urllib.request.urlopen(urllib.request.Request(w_url, headers=headers), timeout=20) as r:
-                works = json.loads(r.read()).get("results", [])
-        except Exception:
-            works = []
-
-    if not works and not src_id:
-        q_txt = f"{full_name} {topic}".strip()
-        w_url = (
-            f"https://api.openalex.org/works?search={urllib.parse.quote(q_txt)}"
-            f"&filter=publication_year:{year},open_access.is_oa:true&per-page={min(100, max(50, count * 5))}"
-        )
         try:
             with urllib.request.urlopen(urllib.request.Request(w_url, headers=headers), timeout=20) as r:
                 works = json.loads(r.read()).get("results", [])
