@@ -1133,7 +1133,6 @@ def run_direct_pairwise_verification(
                 user_prompt=pw_prompt,
                 max_tokens=1000,
                 record_template={
-                    "cand_is_a": job["cand_is_a"],
                     "model": f"{evaluator.provider}:{evaluator.model}",
                 },
             )
