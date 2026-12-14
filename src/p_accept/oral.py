@@ -542,7 +542,9 @@ def oral_references(
                                 )
                             )
                 need_other = max(0, k - len(award_refs))
-                if len(other_refs) < need_other:
+                # Main-track peers only top up a basket that already has a Best/Award or sister Oral peer;
+                # with none, the pool stays empty and Stage 2 reports `unavailable`.
+                if len(other_refs) < need_other and (award_refs or other_refs):
                     preset, matches, used_tiers = search_oral_peers(
                         candidate,
                         venue,
