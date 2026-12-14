@@ -777,8 +777,8 @@ __CSS__
 </div>
 
 <div class="fig-wrap">
-  <img src="__FIG6__" alt="P-Accept v2.5 unfiltered six-tier ICLR 2025 generalization and zero-shot architecture progression" />
-  <div class="fig-cap"><b>Figure 4:</b> Empirical progression across closed-review Computer Architecture and unfiltered ML submission tiers. Left: zero-shot Computer Architecture Best vs. Regular AUROC on <i>N</i>&nbsp;=&nbsp;45 all and <i>N</i>&nbsp;=&nbsp;17 post-cutoff 2026 papers, climbing from naive scoring at 0.529 to Full Fused at 0.802&ndash;0.804 (<i>p</i>&nbsp;&lt;&nbsp;0.001). Right: strict six-tier monotonicity on <i>N</i>&nbsp;=&nbsp;184 unfiltered held-out ICLR 2025 PDFs on the current <b>Oracle <i>P</i>(Accept)</b> scale&mdash;climbing from Desk Reject <b>12.6%</b> &lt; Withdrawn <b>31.1%</b> &lt; Reject <b>37.3%</b> &lt; Poster <b>47.8%</b> &lt; Spotlight <b>56.6%</b> &lt; Oral <b>74.5%</b> (&rho;&nbsp;=&nbsp;<b>0.513</b>).</div>
+  <img src="__FIG6__" alt="P-Accept v2.7 zero-shot architecture results and six-tier ICLR 2025 listwise predictions" />
+  <div class="fig-cap"><b>Figure 4:</b> Left, zero-shot award discrimination on 45 architecture papers and the 20-paper 2026 subset. Fused v2.7 achieves AUROC 0.802 and 0.733, respectively. Asterisks indicate one-sided Mann&ndash;Whitney tests on all 45 papers. Right, v2.7 listwise predictions for 184 unfiltered ICLR 2025 submissions. Diamonds mark mean Oracle probabilities by tier. The correlation with reviewer ratings is &rho;&nbsp;=&nbsp;0.502 and single-shot ECE is 0.143.</div>
 </div>
 
 <h2><span class="secnum">6.3</span>Controlled Mechanism Ablations</h2>
@@ -853,7 +853,7 @@ __CSS__
 
 <div class="fig-wrap">
   <img src="__FIG7__" alt="Detailed zero-shot Computer Architecture Best Paper vs Regular validation" />
-  <div class="fig-cap"><b>Figure 6:</b> Detailed zero-shot Computer Architecture validation across ISCA, ASPLOS, MICRO, and HPCA 2025&ndash;2026. Left: pooled ROC curves on <i>N</i>&nbsp;=&nbsp;45 papers comparing naive GPT-6.2-Sol at 0.529, v1 at 0.691 Sol and 0.747 frozen Astra, and v2.5 at 0.804 Sol and 0.784 Sol+Astra ensemble. Right: per-venue AUROC breakdown across all six venue-years on <i>N</i>&nbsp;=&nbsp;110 papers comparing P-Accept vs. Naive.</div>
+  <div class="fig-cap"><b>Figure 6:</b> Award vs. regular accepted papers at ISCA, ASPLOS, MICRO and HPCA. Left, ROC curves on 45 matched papers. The v2.7 single-shot scores give AUROC 0.802 for Sol and 0.778 for the Sol+Astra ensemble. Right, the historical v1 and naive rubric comparison across six venue-years on all 110 papers.</div>
 </div>
 
 <h2><span class="secnum">6.5</span>Benchmarking Against the Deterministic Oracle and Human Peer Review</h2>
