@@ -128,9 +128,11 @@ _INLINE_TERMINAL_SECTION_RE = re.compile(
     r"(?m)^[^\S\r\n]*(?:(?:REFERENCES|ACKNOWLEDG(?:E)?MENTS)[:.]?|Acknowledg(?:e)?ments?[:.])[^\S\r\n]+\S"
 )
 
-# Abstract header detector
+# Abstract header detector. The LNCS run-in form "Abstract. We ..." is matched case-sensitively
+# so a wrapped body line starting with "abstract. " is never taken as the heading.
 _ABSTRACT_RE = re.compile(
-    r"(?im)^(?:#{1,4}\s*|\*{2}\s*)?abstract(?:\*{2})?\s*(?:[—–:\-]\s*|\n|$)"
+    r"(?im)^(?:#{1,4}\s*|\*{2}\s*)?"
+    r"(?:abstract(?:\*{2})?\s*(?:[—–:\-]\s*|\n|$)|(?-i:Abstract|ABSTRACT)\.\s+)"
 )
 
 
