@@ -1,0 +1,6 @@
+# Data trees copied into the wheel by setup.py; an sdist must carry them too
+# so a wheel built from the sdist is not missing its runtime data.
+recursive-include configs *
+recursive-include data/presets *
+recursive-include .agents/skills/p-accept *
+include setup.py
