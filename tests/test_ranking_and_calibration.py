@@ -213,7 +213,7 @@ def test_positioning_tiers_and_report_gauge() -> None:
     from p_accept.report import format_report_markdown
 
     # At ISCA (pi_v = 0.21), probabilities progress monotonically across all 5 tiers
-    # (B-Rej >= 14.5%, B-Acc >= 24.5%, Accept >= 39.5%, Strong Accept >= 58.1% with min_llr=1.65)
+    # (B-Rej >= 14.5%, B-Acc >= 24.5%, Accept >= 39.5%, Strong Accept >= 51.9% with min_llr=1.40)
     expected = [
         (0.08, "Reject"),
         (0.18, "Borderline Reject"),
