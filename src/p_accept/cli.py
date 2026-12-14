@@ -1080,6 +1080,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if not weights_path.exists():
         print(f"Calibration weights not found at {weights_path}. Run calibration first.", file=sys.stderr)
         return 1
+    if getattr(args, "pairwise_weights", None) and not Path(args.pairwise_weights).exists():
+        print(f"Pairwise calibration weights not found at {args.pairwise_weights}.", file=sys.stderr)
+        return 1
     cal = PriorAdjustedCalibrator.load(weights_path)
     yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
     pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
