@@ -64,7 +64,7 @@ Just ask your AI agent to evaluate your manuscript PDF. P-Accept automatically o
 
 ```bash
 git clone https://github.com/mikutyan4/P-Accept.git && cd P-Accept
-uv venv && uv pip install -e ".[dev]"
+uv venv && uv pip install -e ".[dev]" && source .venv/bin/activate
 # Or with pip: python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
 ```
 

@@ -24,7 +24,7 @@ To avoid wasted effort on misaligned architectural or statistical changes, pleas
    ```bash
    git clone https://github.com/<your-username>/P-Accept.git
    cd P-Accept
-   uv venv && uv pip install -e ".[dev]"
+   uv venv && uv pip install -e ".[dev]" && source .venv/bin/activate
    # Or with pip: python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
    ```
 2. **Create a feature branch**:
