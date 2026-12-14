@@ -77,7 +77,7 @@ def _make_10_peer_pool(root: Path, *, with_oral_markers: bool = True) -> tuple[P
         )
         prov[fname] = {
             "paper_id": f"peer_{i:02d}",
-            "title": f"Peer Paper {i:02d}",
+            "title": f"Peer Paper {i:02d}: {top}",
             "tier": tier,
             "provenance": "official_proceedings",
         }

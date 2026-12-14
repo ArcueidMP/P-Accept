@@ -187,22 +187,31 @@ def audit_reference_pool(
 
     # Compute TF-IDF cosine similarity between candidate and every valid peer
     sims: list[float] = []
+    peer_sims = np.zeros((len(valid_refs), len(valid_refs)))
     if valid_refs:
         try:
             vec = TfidfVectorizer(max_features=5000, stop_words="english")
             mat = vec.fit_transform([cand_snip] + [_snippet(r) for r in valid_refs])
             sim_arr = (mat[0] @ mat[1:].T).toarray().ravel()
             sims = [float(x) for x in sim_arr]
+            peer_sims = (mat[1:] @ mat[1:].T).toarray()
         except Exception:
             sims = [0.0] * len(valid_refs)
 
-    # Guard against near-identical candidate text under a re-encoded PDF
+    # Guard against near-identical candidate or peer text under a re-encoded PDF.
+    # The first copy in input order is kept.
     filtered_refs: list[RawPaper] = []
+    kept_idx: list[int] = []
     peer_audits: list[ReferencePeerAudit] = []
-    for r, rh_short, n_pages, sim in zip(valid_refs, hashes_for_valid, pages_for_valid, sims):
+    for i, (r, rh_short, n_pages, sim) in enumerate(zip(valid_refs, hashes_for_valid, pages_for_valid, sims)):
         if sim >= 0.96:
             rejected_self.append(f"{r.paper_id} (text-sim={sim:.2f})")
             continue
+        dup_of = next((j for j in kept_idx if peer_sims[i, j] >= 0.96), None)
+        if dup_of is not None:
+            rejected_dups.append(f"{r.paper_id} (text-sim={peer_sims[i, dup_of]:.2f} to {valid_refs[dup_of].paper_id})")
+            continue
+        kept_idx.append(i)
         filtered_refs.append(r)
         source = (peer_provenance or {}).get(Path(r.source_path).name, {}) if r.source_path else {}
         # Catalog titles are often cleaner than embedded PDF metadata (used for reporting only).
