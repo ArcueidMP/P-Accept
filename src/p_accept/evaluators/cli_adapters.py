@@ -139,6 +139,7 @@ class ClaudeCLIOfflineEvaluator(BaseOfflineEvaluator):
                     "-p",
                     "--tools",
                     "",
+                    "--strict-mcp-config",
                     "--no-session-persistence",
                     "--system-prompt",
                     system_prompt,
