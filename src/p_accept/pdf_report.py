@@ -2135,6 +2135,18 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax2.text(0.68, 10.12, "PART II  ·  REVIEW FEEDBACK", fontsize=8.5, fontweight="bold", color=INK["muted"])
         ax2.text(7.82, 10.12, vm["venue_label"], fontsize=9, fontweight="bold", color=INK["black"], ha="right")
 
+        def _fit(f, a, y, txt):
+            if y - 0.16 * (txt.count("\n") + 1) >= 0.6:
+                return f, a, y
+            pdf.savefig(f, facecolor=INK["paper"])
+            plt.close(f)
+            f = plt.figure(figsize=(8.5, 11.0), facecolor=INK["paper"])
+            a = f.add_axes([0, 0, 1, 1], facecolor=INK["paper"])
+            a.set_xlim(0, 8.5)
+            a.set_ylim(0, 11.0)
+            a.axis("off")
+            return f, a, 10.2
+
         dos = vm["dossier"]
         y2 = 9.65
         ax2.plot([0.68, 7.82], [y2, y2], color=INK["black"], linewidth=1.1)
@@ -2142,6 +2154,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax2.text(0.68, y2, "01  Strengths", fontsize=10.5, fontweight="bold", family="serif", color=INK["black"], va="top")
         for s in (dos.get("key_strengths") or [])[:4]:
             st = textwrap.fill(f"—  {s}", width=74)
+            fig2, ax2, y2 = _fit(fig2, ax2, y2, st)
             ax2.text(2.35, y2, st, fontsize=9.2, color=INK["body"], va="top")
             y2 -= 0.21 * (st.count("\n") + 1) + 0.10
 
@@ -2151,6 +2164,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax2.text(0.68, y2, "02  Priority\nRevisions", fontsize=10.5, fontweight="bold", family="serif", color=INK["black"], va="top")
         for i, w in enumerate((dos.get("key_weaknesses_and_gaps") or [])[:4], start=1):
             wt = textwrap.fill(f"{i}.  {w}", width=74)
+            fig2, ax2, y2 = _fit(fig2, ax2, y2, wt)
             ax2.text(2.35, y2, wt, fontsize=9.2, color=INK["body"], va="top")
             y2 -= 0.21 * (wt.count("\n") + 1) + 0.10
 
@@ -2159,9 +2173,11 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         y2 -= 0.24
         ax2.text(0.68, y2, "03  Committee\nForecast", fontsize=10.5, fontweight="bold", family="serif", color=INK["black"], va="top")
         ct = textwrap.fill(f"Champion Case ({dos.get('champion_strength', '—')}): {dos.get('champion_reason', '—')}", width=74)
+        fig2, ax2, y2 = _fit(fig2, ax2, y2, ct)
         ax2.text(2.35, y2, ct, fontsize=9.2, color=INK["body"], va="top")
         y2 -= 0.21 * (ct.count("\n") + 1) + 0.14
         ft = textwrap.fill(f"Primary Rejection Risk ({dos.get('fatal_flaw_severity', '—')}): {dos.get('fatal_flaw_reason', '—')}", width=74)
+        fig2, ax2, y2 = _fit(fig2, ax2, y2, ft)
         ax2.text(2.35, y2, ft, fontsize=9.2, color=INK["body"], va="top")
 
         pdf.savefig(fig2, facecolor=INK["paper"])
