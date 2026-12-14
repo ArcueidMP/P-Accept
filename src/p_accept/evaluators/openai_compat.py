@@ -165,16 +165,21 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_content},
                     ],
-                    "max_tokens": max_tokens,
                 }
                 # Some reasoning models reject non-default temperature; only pass temperature if compatible
-                if not any(tag in self.model.lower() for tag in ("o1", "o3", "r1")):
+                if not any(tag in self.model.lower() for tag in ("o1", "o3", "o4", "r1", "gpt-5")):
                     kwargs["temperature"] = temperature
 
                 if self.use_response_format:
                     kwargs["response_format"] = {"type": "json_object"}
 
                 extra_body: dict[str, Any] = {}
+                if self.provider == "openai":
+                    # api.openai.com deprecates max_tokens and o-series models reject it. Sent via extra_body
+                    # because older openai SDKs allowed by pyproject (>=1.30) have no max_completion_tokens keyword.
+                    extra_body["max_completion_tokens"] = max_tokens
+                else:
+                    kwargs["max_tokens"] = max_tokens
                 if self.provider == "openrouter":
                     # Explicitly disable any OpenRouter web-search plugins
                     extra_body["plugins"] = []
