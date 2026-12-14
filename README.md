@@ -50,7 +50,7 @@ Just ask your AI agent to evaluate your manuscript PDF. P-Accept automatically o
 
 | Positioning Tier | What It Means for Your Submission |
 | :--- | :--- |
-| **Strong Accept** | Well above accepted peers **and** Stage 2 Accepted Score **> 50%** — competitive for Oral / Spotlight / Best Paper |
+| **Strong Accept** | Well above accepted peers **and**, when Stage 2 is scored, Stage 2 Accepted Score **> 50%** — competitive for Oral / Spotlight / Best Paper *(if Stage 2 is unavailable, disabled or failed, the Stage 1 label is kept and the report shows the Stage 2 status in place of a score)* |
 | **Accept** | Comfortably above the target venue's typical acceptance bar *(also caps Stage 1 Strong Accept drafts whose Stage 2 score is ≤ 50%)* |
 | **Borderline Accept** | Right around the cutoff — reviewer assignment and rebuttal matter heavily |
 | **Borderline Reject** | Below accepted peer median — targeted revisions recommended before submitting |
