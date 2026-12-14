@@ -116,6 +116,8 @@ def cohort_tier_summary(tiers: list[str]) -> tuple[str, str, str]:
     if "award" in norm and not (norm & {"oral", "spotlight"}):
         return "award_and_main", "Best Paper & Nominees", "最佳论文与提名"
     if norm <= TOP_TIER_FALLBACK and norm:
+        if "award" not in norm:
+            return "oral_and_spotlight", "Oral & Spotlight", "口头报告与 Spotlight"
         return "oral_and_spotlight", "Best Paper, Oral & Spotlight", "最佳论文与高分录用"
     return "top_tier", "Top-Tier Accepted", "高分录用"
 
