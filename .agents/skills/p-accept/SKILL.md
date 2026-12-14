@@ -52,7 +52,7 @@ Pick one strict-offline evaluator backend (default `--model auto` prefers hard-i
 - `ollama:<model>` — local model
 - `host:<model>` — explicit host-subagent isolated mode (for GUI harnesses without CLI/API setup; warn the user if the host session uses a lightweight/fast model rather than a frontier model)
 
-The shipped v2.5 calibrators (`references/calibration_weights.json` fitted on $N=400$ unbiased ICLR 2023 full-body papers + `references/calibration_weights_v25_pairwise_sol.json` tier-debiased standalone pairwise calibrator) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues.
+The shipped v2.7 calibrators (`references/calibration_weights.json` Dawes equal-weight Core6 listwise calibrator fitted on $N=200$ topic-matched ICLR 2023 papers + `references/calibration_weights_v25_pairwise_sol.json` equal-weight pairwise calibrator fitted on $N=120$ ICLR 2023 pairwise matchups) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues.
 
 ---
 
