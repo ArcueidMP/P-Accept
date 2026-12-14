@@ -20,6 +20,7 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from p_accept.blind import RawPaper, blind_pdf_file
+from p_accept.resources import bundled_path
 from p_accept.presets import (
     _arxiv_entry_source,
     _cache_pdf,
@@ -597,7 +598,7 @@ def _lookup_venue_full_name(venue: str, venues_yaml: Path | None = None) -> str:
     """Resolve full canonical venue name from configs/venues.yaml for exact OpenAlex source matching."""
     import yaml
 
-    yp = venues_yaml or (Path(__file__).resolve().parents[3] / "configs" / "venues.yaml")
+    yp = venues_yaml or bundled_path("configs", "venues.yaml")
     if yp.exists():
         cfg = yaml.safe_load(yp.read_text(encoding="utf-8")) or {}
         venues = cfg.get("venues") or {}

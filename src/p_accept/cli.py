@@ -98,6 +98,7 @@ from p_accept.protocol import (
     validate_protocol_args,
 )
 from p_accept.report import format_report_markdown
+from p_accept.resources import bundled_path
 from p_accept.sanity import (
     build_peer_entries_from_stage,
     classify_evaluator_model,
@@ -107,10 +108,10 @@ from p_accept.sanity import (
     validate_model_gate,
 )
 
-DEFAULT_VENUES_YAML = Path(__file__).resolve().parents[2] / "configs" / "venues.yaml"
-DEFAULT_WEIGHTS_V1_JSON = Path(__file__).resolve().parents[2] / "configs" / "calibration_weights_codex_gpt-6.2-sol.json"
-DEFAULT_WEIGHTS_V2_JSON = Path(__file__).resolve().parents[2] / "configs" / "calibration_weights_v2_codex_gpt-6.2-sol.json"
-DEFAULT_WEIGHTS_PW_JSON = Path(__file__).resolve().parents[2] / "configs" / "calibration_weights_v25_pairwise_sol.json"
+DEFAULT_VENUES_YAML = bundled_path("configs", "venues.yaml")
+DEFAULT_WEIGHTS_V1_JSON = bundled_path("configs", "calibration_weights_codex_gpt-6.2-sol.json")
+DEFAULT_WEIGHTS_V2_JSON = bundled_path("configs", "calibration_weights_v2_codex_gpt-6.2-sol.json")
+DEFAULT_WEIGHTS_PW_JSON = bundled_path("configs", "calibration_weights_v25_pairwise_sol.json")
 DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V2_JSON if DEFAULT_WEIGHTS_V2_JSON.exists() else DEFAULT_WEIGHTS_V1_JSON
 
 
@@ -1470,8 +1471,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
 
 def cmd_install_skill(args: argparse.Namespace) -> int:
     """Install the P-Accept Agent Skill into Codex, Claude Code, Gemini/Antigravity, and/or Cursor."""
-    repo_root = Path(__file__).resolve().parents[2]
-    src_skill = repo_root / ".agents" / "skills" / "p-accept"
+    src_skill = bundled_path(".agents", "skills", "p-accept")
     if not src_skill.exists():
         print(f"Skill directory not found at {src_skill}", file=sys.stderr)
         return 1
