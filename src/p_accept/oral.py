@@ -588,7 +588,6 @@ def oral_references(
                 allowed_venues=local_venues,
                 limit=max(target_awards, AWARD_ONLY_VENUE_QUOTA),
             )
-            target_awards = max(target_awards, len(award_refs))
         other_refs = _load_paths(
             paths,
             prov_local,
@@ -622,8 +621,11 @@ def oral_references(
                     else:
                         re_other.append(p)
                 if award_refs:
-                    target_awards = max(target_awards, len(award_refs))
                     other_refs = re_other
+        # Keep the `target_awards` closest awards when non-award peers can fill the rest of K, and
+        # expand toward K only when they cannot (e.g., ISCA).
+        target_awards = min(len(award_refs), max(target_awards, k - len(other_refs)))
+        award_refs = closest_pool(candidate, award_refs, k=target_awards, min_pages=min_pages).valid_refs
 
     provenance = read_peer_provenance(directory) if directory.is_dir() else {}
     need_other = max(0, k - len(award_refs))
