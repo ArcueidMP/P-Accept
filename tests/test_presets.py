@@ -84,7 +84,7 @@ def test_manifest_override_and_year_resolution(catalog):
     assert presets.resolve_preset("nips", ref_year=2099)["year"] == 2026
     assert presets.resolve_preset("unknown") is None
     for name in ("ICLR", "ICML", "CVPR", "ICCV", "ECCV", "ACL", "EMNLP", "AAAI", "COLM", "KDD",
-                 "ISCA", "ASPLOS", "MICRO", "HPCA", "DAC", "OSDI", "SOSP", "SIGMOD", "CHI", "CCS"):
+                 "ISCA", "ASPLOS", "MICRO", "HPCA", "DAC", "OSDI", "SOSP", "SIGMOD", "CHI", "CCS", "MICCAI"):
         assert presets.normalize_venue_name(name.lower()) == name
 
 
@@ -340,7 +340,7 @@ def test_arxiv_prefers_venue_then_title_then_recency_and_uses_latest_pdf(monkeyp
 
 
 @pytest.mark.parametrize(("venue", "expected"), [("ISCA", ["full.pdf"]), ("ICLR", ["full.pdf"]),
-                                                  ("DAC", ["short.pdf", "full.pdf"])])
+                                                  ("MICCAI", ["full.pdf"]), ("DAC", ["short.pdf", "full.pdf"])])
 def test_preset_page_minimum(tmp_path, monkeypatch, venue, expected):
     monkeypatch.setattr(presets, "_read_url", lambda url, _: make_pdf(5 if "short" in url else 8))
     peers = [
@@ -403,3 +403,38 @@ def test_recovers_multiline_pdf_title_without_metadata(tmp_path):
     assert blind_pdf_file(path).title == (
         "Text-Conditioned Coordinates for Visual Grounding"
     )
+
+
+def test_bundled_miccai_presets_and_venue_config(monkeypatch, tmp_path):
+    from p_accept.cli import lookup_venue_params
+
+    monkeypatch.delenv("P_ACCEPT_PRESETS_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert presets.normalize_venue_name("miccai") == "MICCAI"
+    assert presets.min_pages_for_venue("MICCAI") == 7
+
+    assert presets.resolve_preset("MICCAI", target_year=2027)["key"] == "miccai_2026"
+    assert presets.resolve_preset("miccai", ref_year=2026)["key"] == "miccai_2026"
+    assert presets.resolve_preset("MICCAI", ref_year=2025)["key"] == "miccai_2025"
+    assert presets.resolve_preset("MICCAI", ref_year=2024)["key"] == "miccai_2024"
+
+    for year in (2024, 2025, 2026):
+        preset, matches = presets.search_preset_peers(
+            "test-time adaptation medical image segmentation",
+            "MICCAI",
+            ref_year=year,
+            top_k=5,
+        )
+        assert preset is not None and preset["key"] == f"miccai_{year}"
+        assert len(matches) == 5
+        assert matches[0]["similarity"] > 0
+        assert all(str(m.get("pdf_url", "")).startswith("https://papers.miccai.org/") for m in matches)
+
+    pi24, v24, m24 = lookup_venue_params("MICCAI", year=2024)
+    pi25, v25, m25 = lookup_venue_params("MICCAI", year=2025)
+    pi26, v26, m26 = lookup_venue_params("MICCAI", year=2026)
+    assert pi24 == pytest.approx(0.308)
+    assert pi25 == pytest.approx(0.298)
+    assert pi26 == pytest.approx(0.265)
+    assert v26 == pytest.approx(2.60) and m26 == pytest.approx(3.0)

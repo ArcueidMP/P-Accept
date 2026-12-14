@@ -33,11 +33,12 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r"high[- ]performance\s+computer\s+architecture|"
         r"international\s+conference\s+on\s+learning\s+representations|"
         r"neural\s+information\s+processing\s+systems|"
-        r"international\s+conference\s+on\s+machine\s+learning"
+        r"international\s+conference\s+on\s+machine\s+learning|"
+        r"medical\s+image\s+computing\s+and\s+computer[- ]assisted\s+intervention"
         r")\b"
     ),
     "venue_acronym": re.compile(
-        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|MICRO|HPCA|CVPR|ECCV|ICCV|ACL|EMNLP|OSDI|SOSP|SIGMOD|VLDB|DAC|ISSCC|ICCAD|DATE|CHI|CCS|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS)\b"
+        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|MICRO|HPCA|CVPR|ECCV|ICCV|ACL|EMNLP|OSDI|SOSP|SIGMOD|VLDB|DAC|ISSCC|ICCAD|DATE|CHI|CCS|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b"
     ),
     "publisher_copyright": re.compile(
         r"(?i)(?:"
@@ -76,7 +77,7 @@ _BARE_YEAR_LINE_RE = re.compile(r"^\s*(?:19|20)\d{2}\.?\s*$")
 _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*(?:published|under\s+review|preprint|accepted)\s+as\s+a\s+conference\s+paper.*$"),
     re.compile(r"(?i)^\s*preprint\.?\s*(?:under\s+review|work\s+in\s+progress)?\.?\s*$"),
-    re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|DAC)\s*[’'\-]?\s*\d{2,4}.*$"),
+    re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|DAC|MICCAI)\s*[’'\-]?\s*\d{2,4}.*$"),
     re.compile(r"(?i)^\s*\d{4}\s+(?:IEEE|ACM)\b.*$"),
     re.compile(r"(?i)^\s*(?:ACM\s+Reference\s+Format|CCS\s+Concepts|Keywords)\s*:?.*$"),
     re.compile(r"(?i)^.*\bACM,\s+New\s+York,\s+NY,\s+USA\b.*$"),
@@ -370,7 +371,7 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
 def _looks_like_banner_or_venue(text: str) -> bool:
     return bool(
         re.search(
-            r"(?i)(?:IEEE|ACM|ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|Proceedings|Symposium|Conference|Preprint|arXiv|Under review|Published as)",
+            r"(?i)(?:IEEE|ACM|ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|MICCAI|Proceedings|Symposium|Conference|Preprint|arXiv|Under review|Published as)",
             text,
         )
     )

@@ -32,13 +32,13 @@
 
 ![P-Accept 全自动盲审工作流](figures/workflow_overview_zh.png)
 
-- **内置顶会预设论文目录（预设优先同领域检索）：** 内置轻量级纯元数据**顶会录用论文预设目录**（`data/presets/`，覆盖 **33 届顶会 / 52,739 篇经核验的主会录用论文**：`ICLR`、`NeurIPS`、`ICML`、`COLM`、`AAAI`、`CVPR`、`ICCV`、`ECCV`、`ACL`、`EMNLP`、`KDD`、`ISCA`、`ASPLOS`、`MICRO`、`HPCA`、`DAC`、`OSDI`、`SOSP`、`SIGMOD`、`CHI`、`CCS`）。只需指定目标会议与年份，P-Accept 会**优先在本地预设目录中通过 TF-IDF 毫秒级匹配同细分领域论文**（自动排除自匹配并保持 Poster/Spotlight/Oral 比例均衡），直接拉取对应开放获取 PDF（对 IEEE/ACM 及受限链接自动执行精确标题 arXiv 检索，仅对目录外会议回退到 OpenAlex），随后锁定进入严格离线盲审。若付费会议开放 PDF 不足 10 篇，则直接输出预设目录中最相近的论文标题与 DOI 供 `--refs-dir` 手动补充，绝不拿无关论文凑数。
+- **内置顶会预设论文目录（预设优先同领域检索）：** 内置轻量级纯元数据**顶会录用论文预设目录**（`data/presets/`，覆盖 **36 届顶会 / 55,787 篇经核验的主会录用论文**：`ICLR`、`NeurIPS`、`ICML`、`COLM`、`AAAI`、`CVPR`、`ICCV`、`ECCV`、`ACL`、`EMNLP`、`KDD`、`ISCA`、`ASPLOS`、`MICRO`、`HPCA`、`DAC`、`OSDI`、`SOSP`、`SIGMOD`、`CHI`、`CCS`、`MICCAI`）。只需指定目标会议与年份，P-Accept 会**优先在本地预设目录中通过 TF-IDF 毫秒级匹配同细分领域论文**（自动排除自匹配并保持 Poster/Spotlight/Oral 比例均衡），直接拉取对应开放获取 PDF（对 IEEE/ACM 及受限链接自动执行精确标题 arXiv 检索，仅对目录外会议回退到 OpenAlex），随后锁定进入严格离线盲审。若付费会议开放 PDF 不足 10 篇，则直接输出预设目录中最相近的论文标题与 DOI 供 `--refs-dir` 手动补充，绝不拿无关论文凑数。
 - **零泄漏盲审与自动篇幅对齐：** 将草稿与参考论文随机洗牌为完全一致的匿名槽位（`Paper_01..Paper_N`、`doc_01..doc_N/page_m*.jpg`），并自动按目标会议的参考论文篇幅对齐文本与脱敏图页上限（避免 13 页长稿在 6 页制 DAC/ASP-DAC 会议上获得篇幅红利）。
 - **KV 缓存独立分维评审、双向换位对抗与持久化缓存：** 默认采用 **单次读入→KV 缓存分叉（Read-Then-Fork）** 独立评估 6 个维度（杜绝模型跨维度“端水平衡”且复用前缀缓存），阶段 C 并行执行 **双向 `A/B + B/A` 换位正反辩护裁决**（彻底消除顺序偏置），并通过内容哈希持久化缓存参考论文档案（`~/.cache/p-accept/eval_cache.jsonl`），修改草稿后复测仅需 ~60–90 秒。
 - **高分论文自动触发第二阶段（最佳论文 + Oral / 提名论文并行对比）：** 当第一阶段达到 **Accept（建议录用）** 或 **Strong Accept（强烈推荐）** 时，P-Accept 会提示该论文具有较高录用机会，并自动复用相同的并行盲审流程，额外对比 **10 篇独立的顶档录用论文（AI 顶会包含 3 篇官方最佳/杰出/提名奖论文 + 7 篇同领域 Oral/Spotlight；无 Oral 档位的体系结构/系统顶会如 `ISCA`、`MICRO`、`ASPLOS`、`HPCA` 则优先汇总本会及最相近姊妹顶会的官方最佳论文与 Best Paper Nominee 凑足 10 篇）**，并施加更强的跨年高分门槛惩罚，给出论文在录用论文中的**录用论文内得分（Accepted Score）**——且**绝不修改第一阶段的录用概率**（可用 `--oral-awards` 调整最佳论文数量、`--no-oral` 跳过，或用 `--oral-refs-dir` 指定本地文件夹）。
 - **代码级反偷工减料协议锁（Protocol Guard）：** 从底层代码严格强制执行标准评测流程（至少 `K >= 10` 篇去重有效的同领域参考论文、`M >= 3` 轮置换、视觉审计、独立分维与双向换位对抗全开）——AI Agent 未经用户明确许可（`--allow-nonstandard-protocol`）无法擅自缩减参考论文数量或跳过任何环节，且每份 PDF/Markdown/JSON 报告首页均带有防篡改的**协议合规回执（Protocol Compliance Receipt）**。
 - **底座模型分辨力门禁与 Peer 对齐度审计（Sanity Check）：** 在保持第一阶段参考池抽样分布不变的前提下校验评审分辨力（`src/p_accept/sanity.py`）。阶段 A 开始前，前置门禁拦截已知轻量、蒸馏及 `<30B` 小参数模型（`*-mini`、`*-nano`、`*-flash`、`*-haiku`、`*-lite`、`*-distill`），显式放行须提供独立的 `--allow-weak-model "<reason>"`；`host:subagent`、`claude:default` 等不透明别名与未收录模型标记为 `unverified`。阶段 B 盲排结束且在阶段 C 之前，运行时审计基于可用 `Award > Oral > Spotlight > Poster/Main` 同行层级计算一致率（$C_{\text{tier}}$）、Somers' $D$、置换检验 $p$ 值及会议噪声高斯预期：一致率 `<35%`（$\ge 6$ 对）阻断后续阶段 C，`<55%` 输出告警横幅，无层级对比的参考池报告 `insufficient_tiers`（`UNVERIFIED`）。
-- **任意会议通用：** 内置 **18 个主流顶会配置**（`configs/venues.yaml`：`ICLR`、`NeurIPS`、`ICML`、`CVPR`、`ACL`、`ISCA`、`ASPLOS`、`MICRO`、`HPCA`、`DAC`、`ASP-DAC`、`DATE`、`ICCAD`、`OSDI`、`SOSP`、`SIGMOD`、`CHI`、`CCS`），并支持通过 `--accept-rate` 一键评估任意自定义会议或期刊，内置跨年新近度漂移修正与致命伤档位拦截。
+- **任意会议通用：** 内置 **19 个主流顶会配置**（`configs/venues.yaml`：`ICLR`、`NeurIPS`、`ICML`、`CVPR`、`ACL`、`ISCA`、`ASPLOS`、`MICRO`、`HPCA`、`DAC`、`ASP-DAC`、`DATE`、`ICCAD`、`OSDI`、`SOSP`、`SIGMOD`、`CHI`、`CCS`、`MICCAI`），并支持通过 `--accept-rate` 一键评估任意自定义会议或期刊，内置跨年新近度漂移修正与致命伤档位拦截。
 
 ---
 
@@ -90,7 +90,7 @@ p-accept install-skill --agent all
 # 交互式引导向导（无需记忆参数）
 p-accept wizard
 
-# 查看全部 33 届内置顶会预设目录（52,739 篇录用论文），或预先检索同领域参考论文：
+# 查看全部 36 届内置顶会预设目录（55,787 篇录用论文），或预先检索同领域参考论文：
 p-accept presets
 p-accept search-peers --candidate ./my_draft.pdf --venue ICLR --year 2027 --top 15
 
