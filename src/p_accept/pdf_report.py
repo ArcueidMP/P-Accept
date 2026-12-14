@@ -30,7 +30,7 @@ from p_accept.calibration import (
 )
 from p_accept.protocol import format_peer_provenance
 from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2
-from p_accept.report import oral_summary, order_margins
+from p_accept.report import oral_summary, order_margins, veto_cap_note
 
 # Restrained archival print ink palette (pure paper, rich ink, hairline gray, 1 quiet accent)
 INK = {
@@ -1082,14 +1082,15 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         card_summary = (
             f"{base_sum}与 {vm['k_refs']} 篇 {vm['venue']} 往年录用论文匿名对比后，"
             f"本稿综合排名第 {vm['overall_rank']:.1f}/{n_total} 位"
-            f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}"
+            f"（约为该会议 {pi_pct:.1f}% 历史录用率的 {lift:.2f} 倍）。{pw_clause}{s2_gate}{veto_cap_note(pos, lang='zh')}"
         )
     else:
         s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
+        veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
         card_summary = (
             f"{pos.get('summary', '')} "
             f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
-            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}"
+            f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
         )
 
     # Part II — Strengths & Revisions

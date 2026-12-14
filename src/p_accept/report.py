@@ -98,6 +98,20 @@ def oral_summary(oral: dict[str, Any], *, lang: str = "en") -> str:
     return f"{tier_lbl} duel score {raw:.1f}/100 · {wins}W {ties}T {losses}L"
 
 
+def veto_cap_note(pos: dict[str, Any], *, lang: str = "en") -> str:
+    """Short note explaining a Stage A veto cap on the positioning tier (empty when not capped)."""
+    if not pos.get("veto_capped"):
+        return ""
+    zh = str(lang or "en").lower().startswith("zh")
+    # classify_positioning caps a fatal flaw at Borderline Accept (index 2), major flaw + weak champion at Accept (3)
+    fatal = int(pos.get("tier_index", 0)) <= 2
+    if zh:
+        reason = "发现致命缺陷" if fatal else "发现较大风险且缺少有力支持意见"
+        return f"概率达到更高档位，但因第一阶段技术审查（Stage A）{reason}，综合定位定档为{pos.get('label_zh') or pos['label']}。"
+    reason = "a fatal flaw" if fatal else "a major flaw with a weak or no champion case"
+    return f"Probability clears a higher tier, capped at {pos['label']} because Stage A flagged {reason}."
+
+
 def order_margins(duel: dict[str, Any]) -> str:
     """Both signed margins in the draft's frame (draft first / draft second)."""
     if "margin_cand_first" not in duel or "margin_ref_first" not in duel:
@@ -178,6 +192,8 @@ def format_report_markdown(
     takeaway_text = str(pos["summary"])
     if pos.get("stage2_capped") and pos.get("stage2_gate_note"):
         takeaway_text = f"{takeaway_text} *({pos['stage2_gate_note']})*"
+    if pos.get("veto_capped"):
+        takeaway_text = f"{takeaway_text} *({veto_cap_note(pos)})*"
 
     model_label = " + ".join(f"`{m}`" for m in ensemble_models) if ensemble_models else f"`{rank_res.model}`"
     noise_note = (
