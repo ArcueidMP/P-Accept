@@ -232,6 +232,29 @@ def _detect_pdf_title_and_authors(doc: pymupdf.Document) -> tuple[str, list[str]
     return meta_title, meta_authors
 
 
+def _margin_number_lines(page: pymupdf.Page) -> dict[tuple[int, int], pymupdf.Rect]:
+    """Map (block_no, line_no) -> bbox for bare 1-4 digit lines outside the body text column.
+
+    These are submission line numbers. The body text column is the horizontal extent of all other text
+    on the page. LaTeX lineno often puts the numbers inside the body text block as separate lines, so
+    they are found per line rather than per block.
+    """
+    lines: dict[tuple[int, int], list[Any]] = {}
+    for w in page.get_text("words") or []:
+        lines.setdefault((int(w[5]), int(w[6])), []).append(w)
+    numbers = {key: ws[0] for key, ws in lines.items() if len(ws) == 1 and re.fullmatch(r"\d{1,4}", str(ws[0][4]))}
+    others = [w for key, ws in lines.items() if key not in numbers for w in ws]
+    if not others:
+        return {}
+    body_x0 = min(float(w[0]) for w in others)
+    body_x1 = max(float(w[2]) for w in others)
+    return {
+        key: pymupdf.Rect(w[:4])
+        for key, w in numbers.items()
+        if float(w[2]) <= body_x0 or float(w[0]) >= body_x1
+    }
+
+
 def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
     """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
 
@@ -267,10 +290,13 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
         # Keep text blocks (type == 0), filter top/bottom margin running headers/footers on pages > 0
         kept: list[tuple[float, float, str]] = []
         seen_on_page: set[str] = set()
+        margin_numbers = _margin_number_lines(page)
         for b in blocks:
             if len(b) < 7 or b[6] != 0:
                 continue
             x0, y0, x1, y1, txt = float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4])
+            if margin_numbers:
+                txt = "\n".join(ln for i, ln in enumerate(txt.split("\n")) if (int(b[5]), i) not in margin_numbers)
             txt_clean = txt.strip()
             if not txt_clean:
                 continue
@@ -1292,7 +1318,8 @@ def render_blind_page_montages(
       pre-Abstract teaser crop that avoids banners, footers, copyright boxes, title/author blocks, and
       small isolated icons, with in-crop sensitive text white-masked. Skips Page 0 on any ambiguity.
     - On interior pages (Page 1+): stops at References / Bibliography / Acknowledgments / Funding / Appendix
-      (white-masking from mid-page headings downward), white-masks outer margins (9% top/bottom, 6% left/right),
+      (white-masking from mid-page headings downward), white-masks outer margins (9% top/bottom, 6% left/right)
+      and bare line numbers outside the body text column,
       white-masks sensitive text boxes (venues, awards/decisions, URLs, emails, arXiv IDs, authors), and masks
       interior graphical/vector badges (repeated Page 0 logos/stamps, badge-text neighbors, and extended-margin icons).
     """
@@ -1380,7 +1407,8 @@ def render_blind_page_montages(
             page, page.rect, author_pats=author_pats
         )
         badge_visual_rects = _find_interior_badge_rects(page, badge_text_rects, blocked_digests)
-        _mask_pdf_rects_on_image(draw, [*redact_rects, *badge_visual_rects], page.rect, (w, h))
+        line_number_rects = list(_margin_number_lines(page).values())
+        _mask_pdf_rects_on_image(draw, [*redact_rects, *badge_visual_rects, *line_number_rects], page.rect, (w, h))
 
         # Mask running headers/footers and side margins (line numbers / marginalia)
         draw.rectangle([0, 0, w, int(0.09 * h)], fill="white")
