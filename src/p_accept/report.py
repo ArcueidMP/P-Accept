@@ -122,6 +122,14 @@ def order_margins(duel: dict[str, Any]) -> str:
     return f"{_fmt(duel['margin_cand_first'])} / {_fmt(duel['margin_ref_first'])}"
 
 
+def _anchor_ranks(ref_ordered_keys: Any, anchor_keys: Any) -> str:
+    """Blind ranks of the pairwise anchors among the peers (`#2 / #5 / #8` for K=10)."""
+    ordered = list(ref_ordered_keys or [])
+    if not anchor_keys or any(k not in ordered for k in anchor_keys):
+        return "#2 / #5 / #8"
+    return " / ".join(f"#{n}" for n in sorted(ordered.index(k) + 1 for k in anchor_keys))
+
+
 def format_report_markdown(
     candidate_name: str,
     venue: str,
@@ -371,7 +379,7 @@ def format_report_markdown(
                 "",
                 "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic)",
                 "",
-                f"- **Record vs. Stratified Accepted Anchors (`#2 / #5 / #8`):** **{rec_str}** "
+                f"- **Record vs. Stratified Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
                 f"(`{pairwise_res.pw_win_rate*100:.0f}%`, mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$){swap_note}",
                 "",
                 "| Anchor Peer | Outcome | Margin | Verdict Summary |",
@@ -429,7 +437,7 @@ def format_report_markdown(
             ref_by_id = {str(r.get("paper_id") or ""): r for r in oral_refs}
             lines.extend(
                 [
-                    "### Top-Tier Head-to-Head Duels (`#2 / #5 / #8` Stratified Anchors)",
+                    f"### Top-Tier Head-to-Head Duels (`{_anchor_ranks(oral_rk.get('ref_ordered_keys'), oral_pw.get('anchor_keys'))}` Stratified Anchors)",
                     "",
                     "| Peer | Tier | Draft first / second | Result | Mean margin |",
                     "| :--- | :---: | :---: | :---: | ---: |",
