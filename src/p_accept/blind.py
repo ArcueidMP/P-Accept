@@ -103,7 +103,7 @@ _TERMINAL_SECTION_RE = re.compile(
     r"(?:#{1,4}[^\S\r\n]*|\*{2}[^\S\r\n]*|(?:\d+(?:\.\d+)*|[IVX]+)\.?[^\S\r\n]*)?"
     r"(?P<header>"
     r"(?:"
-    r"acknowledg(?:e)?ments?|"
+    r"acknowledg(?:e)?ments?(?:\s+and\s+disclosure\s+of\s+funding)?|"
     r"references|bibliography|"
     r"funding(?:\s+and\s+acknowledg(?:e)?ments?)?|"
     r"author\s+contributions?|"
@@ -117,7 +117,7 @@ _TERMINAL_SECTION_RE = re.compile(
     r")[^\S\r\n]*(?:\*{2})?[^\S\r\n]*[:.]?[^\S\r\n]*)\r?$"
 )
 _INLINE_TERMINAL_SECTION_RE = re.compile(
-    r"(?m)^[^\S\r\n]*(?:REFERENCES|ACKNOWLEDG(?:E)?MENTS)[:.]?[^\S\r\n]+\S"
+    r"(?m)^[^\S\r\n]*(?:(?:REFERENCES|ACKNOWLEDG(?:E)?MENTS)[:.]?|Acknowledg(?:e)?ments?[:.])[^\S\r\n]+\S"
 )
 
 # Abstract header detector
