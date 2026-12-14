@@ -23,27 +23,30 @@ install_dir() {
   echo "Installed P-Accept skill for ${label} -> ${dest}"
 }
 
+# Bash 3.2 (macOS default) has no `;;&` fall-through, so check each target separately.
 case "${AGENT}" in
-  all|codex)
-    install_dir "Codex CLI" "${HOME}/.codex/skills/p-accept"
-    ;;&
-  all|claude)
-    install_dir "Claude Code" "${HOME}/.claude/skills/p-accept"
-    ;;&
-  all|gemini)
-    install_dir "Gemini CLI / Antigravity" "${HOME}/.gemini/skills/p-accept"
-    install_dir "Open Agent Skills (~/.agents)" "${HOME}/.agents/skills/p-accept"
-    ;;&
-  all|cursor)
-    mkdir -p "${HOME}/.cursor/rules"
-    cp "${SRC_SKILL}/SKILL.md" "${HOME}/.cursor/rules/p-accept.mdc"
-    echo "Installed P-Accept rule for Cursor -> ${HOME}/.cursor/rules/p-accept.mdc"
-    ;;
+  all|codex|claude|gemini|cursor) ;;
   *)
     echo "Usage: $0 [all|codex|claude|gemini|cursor]" >&2
     exit 1
     ;;
 esac
+
+if [[ "${AGENT}" == all || "${AGENT}" == codex ]]; then
+  install_dir "Codex CLI" "${HOME}/.codex/skills/p-accept"
+fi
+if [[ "${AGENT}" == all || "${AGENT}" == claude ]]; then
+  install_dir "Claude Code" "${HOME}/.claude/skills/p-accept"
+fi
+if [[ "${AGENT}" == all || "${AGENT}" == gemini ]]; then
+  install_dir "Gemini CLI / Antigravity" "${HOME}/.gemini/skills/p-accept"
+  install_dir "Open Agent Skills (~/.agents)" "${HOME}/.agents/skills/p-accept"
+fi
+if [[ "${AGENT}" == all || "${AGENT}" == cursor ]]; then
+  mkdir -p "${HOME}/.cursor/rules"
+  cp "${SRC_SKILL}/SKILL.md" "${HOME}/.cursor/rules/p-accept.mdc"
+  echo "Installed P-Accept rule for Cursor -> ${HOME}/.cursor/rules/p-accept.mdc"
+fi
 
 echo ""
 echo "Ready! Open Codex, Claude Code, Gemini, Antigravity, or Cursor and ask:"
