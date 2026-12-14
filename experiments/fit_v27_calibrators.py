@@ -53,6 +53,12 @@ def matrix(rows, columns):
     return np.array([[row[c] for c in columns] for row in rows], dtype=float)
 
 
+def served_v2(features):
+    """Recompute r_min_core as ranking.feature_dict_v2 serves it (stored rows hold the strict min)."""
+    low, second, _ = sorted(features[k] for k in ("r_novelty", "r_methodology", "r_experiments"))
+    return {**features, "r_min_core": 0.5 * low + 0.5 * second}
+
+
 def labels(rows):
     return np.array([row["y_accept"] for row in rows], dtype=int)
 
@@ -74,7 +80,7 @@ def fit_training():
         raise ValueError("Pairwise training papers must match their listwise records")
 
     lw_rows = list(lw_index.values())
-    x_lw = matrix([r["features_v2"] for r in lw_rows], FEATURE_COLUMNS_V2)
+    x_lw = matrix([served_v2(r["features_v2"]) for r in lw_rows], FEATURE_COLUMNS_V2)
     x_pw = np.full((len(lw_rows), len(PW_COLUMNS)), np.nan)
     has_pw = np.array([pid in pw_index for pid in lw_index])
     x_pw[has_pw] = matrix([pw_index[pid] for pid in lw_index if pid in pw_index], PW_COLUMNS)
@@ -118,7 +124,7 @@ def fit_training():
 
 def score(lw, pw, listwise, pairwise, *, venue_accept_rate, venue_noise_ratio, venue_n_reviewers):
     noise = {"venue_noise_ratio": venue_noise_ratio, "venue_n_reviewers": venue_n_reviewers}
-    lw_llr = lw.predict_log_likelihood_ratio(matrix([listwise], lw.feature_names), **noise)[0]
+    lw_llr = lw.predict_log_likelihood_ratio(matrix([served_v2(listwise)], lw.feature_names), **noise)[0]
     pw_llr = pw.predict_log_likelihood_ratio(matrix([pairwise], pw.feature_names), **noise)[0]
     prior = logit(venue_accept_rate)
     one_shot = float(expit(prior + (1 - ALPHA_PW) * lw_llr + ALPHA_PW * pw_llr))
