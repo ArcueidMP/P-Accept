@@ -1509,6 +1509,13 @@ def cmd_install_skill(args: argparse.Namespace) -> int:
     return 0
 
 
+def _accept_rate(value: str) -> float:
+    rate = float(value)
+    if not 0.0 < rate < 1.0:
+        raise argparse.ArgumentTypeError(f"must be a fraction in (0,1), e.g. 0.25 for 25%; got {value}")
+    return rate
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="p-accept", description="Blind peer-anchored calibrated paper acceptance estimator")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1562,7 +1569,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--ref-selection", choices=["topic_matched", "random"], default="topic_matched", help="Peer selection strategy: topic_matched (same subfield, default) or random (venue-wide)")
     p_eval.add_argument("--venue", required=True, help="Target venue name (e.g., ICLR, NeurIPS, ICML, CVPR, ISCA, or any custom venue)")
     p_eval.add_argument("--year", type=int, default=None, help="Optional target venue year")
-    p_eval.add_argument("--accept-rate", type=float, default=None, help="Override historical acceptance rate pi_v in (0,1)")
+    p_eval.add_argument("--accept-rate", type=_accept_rate, default=None, help="Override historical acceptance rate pi_v in (0,1)")
     p_eval.add_argument("--k", type=int, default=10, help="Reference pool size K (default: 10)")
     p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
     p_eval.add_argument(
