@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import http.client
 import json
 import random
 import re
@@ -584,7 +585,7 @@ def _save_sourced_pdf(dest: Path, source: dict, provenance: dict, *, timeout: in
             pass
     try:
         data = _read_url(source["source_url"], timeout)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
     pages = _pdf_page_count(data)
     if pages < min_pages:
