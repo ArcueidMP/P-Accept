@@ -60,6 +60,7 @@ from p_accept.fetchers import (
 from p_accept.oral import (
     AWARD_QUOTA,
     ORAL_K,
+    STAGE2_RECENCY_MULTIPLIER,
     classify_oral_standing,
     cohort_tier_summary,
     eligible as oral_eligible,
@@ -784,9 +785,10 @@ def _run_stage2_oral_cohort(
         "tied": awards_tied,
     }
     aw_note = f" · outranked {awards_beaten}/{len(award_ids)} Best/Award" if award_ids else ""
+    stage2_offset = recency_offset * STAGE2_RECENCY_MULTIPLIER  # the offset recency_adjusted_score applied
     rec_note = (
-        f" · raw {overall_pct * 100:.0f}%, prior-yr adj {recency_offset:+.2f}"
-        if abs(recency_offset) > 1e-6
+        f" · raw {overall_pct * 100:.0f}%, prior-yr adj {stage2_offset:+.2f}"
+        if abs(stage2_offset) > 1e-6
         else ""
     )
     print(
@@ -832,7 +834,7 @@ def _run_stage2_oral_cohort(
         "mean_topic_similarity": pool.mean_topic_similarity,
         "overall_percentile": round(overall_pct, 4),
         "accepted_score": round(accepted_score, 4),
-        "recency_logit_offset": round(float(recency_offset), 4),
+        "recency_logit_offset": round(float(stage2_offset), 4),
         "overall_mean_rank": round(overall_rank, 3),
         "standing": standing,
         "ranking": oral_rank.to_dict(),
