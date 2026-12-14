@@ -1107,6 +1107,9 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
             f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
         )
+    s2_status = oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else ""
+    if s2_status:
+        card_summary += s2_status if is_zh else f" {s2_status}"
 
     # Part II — Strengths & Revisions
     dos = vm["dossier"]
