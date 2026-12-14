@@ -72,7 +72,6 @@ from p_accept.oral import (
 )
 from p_accept.presets import (
     download_preset_peers,
-    is_valid_pdf,
     list_presets,
     min_pages_for_venue,
     normalize_venue_name,
@@ -968,23 +967,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         eff_topic = (getattr(args, "ref_topic", "") or "").strip()
         if not eff_topic and ref_selection == "topic_matched":
             eff_topic = extract_candidate_topic_query(cand, max_terms=5)
-        min_pages = min_pages_for_venue(args.venue)
-        existing = [path for path in refs_dir.glob("*.pdf") if is_valid_pdf(path.read_bytes(), min_pages)]
-        if len(existing) < required_k:
-            print(
-                f"[0/4] Auto-fetching {required_k} same-field prior-year accepted {args.venue} ({prior_yr}) papers "
-                f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
-            )
-            fetch_venue_references(
-                venue=args.venue,
-                year=prior_yr,
-                out_dir=refs_dir,
-                count=required_k,
-                topic=eff_topic,
-                candidate_text=(cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else "",
-                candidate_title=cand.title,
-                seed=args.seed,
-            )
+        print(
+            f"[0/4] Auto-fetching {required_k} same-field prior-year accepted {args.venue} ({prior_yr}) papers "
+            f"(subfield: {eff_topic or 'venue-wide'}) via presets, OpenAlex, or arXiv into {refs_dir}..."
+        )
+        fetch_venue_references(
+            venue=args.venue,
+            year=prior_yr,
+            out_dir=refs_dir,
+            count=required_k,
+            topic=eff_topic,
+            candidate_text=(cand.abstract or cand.raw_text) if ref_selection == "topic_matched" else "",
+            candidate_title=cand.title,
+            seed=args.seed,
+        )
 
     pool_audit = _load_stage1_pool(
         cand, refs_dir, venue=args.venue, k=max(0, int(args.k)), ref_selection=ref_selection,
