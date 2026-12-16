@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -25,6 +26,17 @@ class _Score:
     settings: dict
     peers: frozenset[str]
     identities: frozenset[tuple[str, str]]
+    candidate_sha256: str | None = field(repr=False)
+
+    def candidate_id(self, pool: str, iteration: int) -> str:
+        """Require a full file digest only when pairing a development and held-out score."""
+        digest = self.candidate_sha256
+        context = f"candidate_sha256 in {pool} report for iteration {iteration}"
+        if digest is None or digest == "":
+            raise ValueError(f"Missing {context}")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            raise ValueError(f"Invalid {context}, expected 64 hexadecimal digits")
+        return digest.lower()
 
 
 def _settings(report: Report) -> dict:
@@ -65,6 +77,7 @@ def _score(report: Report) -> _Score:
         settings=_settings(report),
         peers=hashes,
         identities=frozenset(identities),
+        candidate_sha256=report.get("candidate_sha256"),
     )
 
 
@@ -93,22 +106,27 @@ def compare_revisions(
 
     # Always compare a revision to the original, including when every revision regressed.
     best = max(range(1, len(dev)), key=lambda i: (dev[i].p_accept, i))
-    result = {
+    result: dict[str, Any] = {
         "iterations": len(dev),
         "selected_iteration": best + 1,
-        "development_delta": _changes(dev[0], dev[best]),
     }
-    if heldout is None:
-        return result
-
-    pair = [_score(heldout(revisions[i])) for i in (0, best)]
-    _check_pool(pair)
-    if pair[0].settings != dev[0].settings:
-        raise ValueError("Keep evaluation settings fixed across development and held-out pools")
-    seen = set().union(*(score.identities for score in dev))
-    if any(seen.intersection(score.identities) for score in pair):
-        raise ValueError("Development and held-out peers overlap")
-    result["heldout_delta"] = _changes(*pair)
+    if heldout is not None:
+        # Validate both development identities before opening either held-out report.
+        expected = [(i, dev[i].candidate_id("development", i + 1)) for i in (0, best)]
+        pair = []
+        for i, digest in expected:
+            score = _score(heldout(revisions[i]))
+            if score.candidate_id("heldout", i + 1) != digest:
+                raise ValueError(f"Candidate SHA-256 mismatch between pools for iteration {i + 1}")
+            pair.append(score)
+        _check_pool(pair)
+        if pair[0].settings != dev[0].settings:
+            raise ValueError("Keep evaluation settings fixed across development and held-out pools")
+        seen = set().union(*(score.identities for score in dev))
+        if any(seen.intersection(score.identities) for score in pair):
+            raise ValueError("Development and held-out peers overlap")
+        result["heldout_delta"] = _changes(*pair)
+    result["development_delta"] = _changes(dev[0], dev[best])
     return result
 
 

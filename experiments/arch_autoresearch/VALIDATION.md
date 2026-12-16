@@ -1,8 +1,9 @@
 # Phase 3a · Held-out validation
 
 Does a revision selected on one set of accepted papers also improve against
-a different set? The commands below use only local files. They do not fetch
-papers, start an evaluator or spend model credits.
+a different set? The `split`, `compare` and `compare --plan` commands use only
+local files. Generating a new private report runs the standard evaluator and
+may use model credits.
 
 ## 1. Split the peers before revising
 
@@ -42,32 +43,51 @@ for one manuscript looks like this.
 }
 ```
 
-Use existing standard `p-accept evaluate` JSON reports. A session summary alone
-does not contain the individual peer hashes needed to detect partial overlap.
-The [Python interface](validation.py) also accepts report-producing callbacks
-via `compare_revisions(revisions, development, heldout)` for in-memory studies.
+For each development version, run the [private report writer](private_report.py)
+with the usual `p-accept evaluate` options and an explicit JSON output path.
+
+```bash
+python -m experiments.arch_autoresearch.private_report \
+  --candidate draft-v1.pdf --refs-dir scratch/isca/pools/development \
+  --venue ISCA --year 2027 --model host --out scratch/m01/dev-1.json
+```
+
+The writer evaluates a byte-for-byte copy under a stable filename and adds
+`candidate_sha256` to the private JSON only after success. For a pending host
+evaluation (exit 3), complete the isolated tasks and repeat the same command.
+Keep that candidate unchanged across retries. A session summary alone lacks
+the individual peer hashes needed to detect partial overlap.
 
 ```bash
 python -m experiments.arch_autoresearch.validation compare scratch/study.json --plan
 ```
 
-Planning reads only development reports. The highest Stage 1 `p_accept` among
+Planning reads only development reports, including older reports without a
+candidate digest. The highest Stage 1 `p_accept` among
 **revisions** wins, with ties going to the latest. Iteration 1 is always the
 baseline, so a manuscript whose revisions all regressed stays in the study.
 Save the plan and freeze the development inputs before testing.
 
 ## 3. Compare the frozen pair
 
-Supply held-out reports for iteration 1 and the selected iteration only. Other
-`heldout` paths may be omitted. Ensure that each pair of reports refers to
-the same manuscript version. Never choose a different revision after seeing
-its held-out score.
+Run the same writer with `--refs-dir scratch/isca/pools/heldout` and the
+corresponding `test-*.json` paths for iteration 1 and the selected iteration
+only. Other `heldout` paths may be omitted. Never choose a different revision
+after seeing its held-out score.
 
 ```bash
 python -m experiments.arch_autoresearch.validation compare scratch/study.json
 ```
 
-For each manuscript, the analyzer checks standard blind and offline receipts,
+For each selected iteration, both reports must contain the same full
+`candidate_sha256` (64 hex digits over the original PDF or Markdown bytes).
+Renaming a file is fine. Editing or re-encoding it changes its identity.
+Regenerate reports missing this field from the frozen manuscripts. The analyzer
+never guesses identity from a title, filename or the current file at a saved path.
+The [Python interface](validation.py) accepts report-producing callbacks via
+`compare_revisions(revisions, development, heldout)` with the same field.
+
+The analyzer also checks standard blind and offline receipts,
 fixed Stage 1 peers within each group, comparable evaluation settings and
 disjoint identities across groups. The overlap check includes scored Stage 2
 peers from every development revision. Renamed copies are detected by hash.
