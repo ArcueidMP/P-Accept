@@ -57,3 +57,18 @@ def test_render_pdf_preserves_manuscript_and_json(tmp_path, monkeypatch, capsys,
 
     assert cli.main(["render-pdf", str(report), *extra]) == 2
     assert "--out" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [[], ["--out", "draft.pdf"]])
+def test_render_pdf_checks_both_locations_for_relative_candidate(tmp_path, monkeypatch, extra):
+    monkeypatch.chdir(tmp_path)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (tmp_path / "draft.pdf").write_bytes(b"working copy")
+    (archive / "draft.pdf").write_bytes(b"archived copy")
+    (archive / "draft.json").write_text(json.dumps({"candidate": "draft.pdf"}))
+    monkeypatch.setattr("p_accept.pdf_report.render_report_pdf", lambda *a, **kw: pytest.fail("Rendered PDF"))
+
+    assert cli.main(["render-pdf", "archive/draft.json", *extra]) == 2
+    assert (tmp_path / "draft.pdf").read_bytes() == b"working copy"
+    assert (archive / "draft.pdf").read_bytes() == b"archived copy"

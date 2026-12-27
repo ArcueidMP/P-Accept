@@ -2263,10 +2263,10 @@ def cmd_render_pdf(args: argparse.Namespace) -> int:
         candidate = payload.get("candidate")
         if isinstance(candidate, str) and candidate:
             source = Path(candidate)
-            # A relative manuscript path may now live beside a moved report.
-            if not source.is_absolute() and not source.exists():
-                source = in_path.parent / source
             _check_report_output(out_pdf, source)
+            # A same-named file in the working directory must not mask the archived manuscript.
+            if not source.is_absolute():
+                _check_report_output(out_pdf, in_path.parent / source)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
