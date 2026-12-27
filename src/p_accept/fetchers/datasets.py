@@ -45,6 +45,8 @@ from p_accept.presets import (
 )
 
 _LOG = logging.getLogger(__name__)
+# PyMuPDF can raise RuntimeError on any page and ValueError for a locked document.
+_PDF_READ_ERRORS = (OSError, RuntimeError, ValueError)
 
 
 def normalize_iclr_decision(decision_str: str) -> tuple[int | None, str]:
@@ -532,7 +534,7 @@ def iter_local_pdfs(
             try:
                 with pymupdf.open(str(p)) as doc:
                     snip = doc[0].get_text("text")[:2500] if len(doc) else ""
-            except (OSError, RuntimeError, ValueError) as exc:
+            except _PDF_READ_ERRORS as exc:
                 _LOG.warning("Skipping unreadable reference PDF %s: %s", p.name, exc)
                 continue
             readable.append(p)
@@ -570,8 +572,7 @@ def iter_local_pdfs(
     for p in chosen_pdfs:
         try:
             rp = blind_pdf_file(p, paper_id=p.stem, venue=venue, year=year, label="reference")
-        except (OSError, pymupdf.FileDataError, pymupdf.FileNotFoundError, ValueError) as exc:
-            # PyMuPDF raises ValueError for a password-protected document.
+        except _PDF_READ_ERRORS as exc:
             _LOG.warning("Skipping unreadable reference PDF %s: %s", p.name, exc)
             continue
         prov_entry = provenance.get(p.name, {})

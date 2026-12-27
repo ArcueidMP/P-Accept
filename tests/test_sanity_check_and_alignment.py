@@ -289,6 +289,24 @@ def test_stage1_skips_unreadable_pdfs_and_keeps_valid_peers(tmp_path, large_pool
         assert name in caplog.text
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_reference_runtime_error_after_readable_cover(tmp_path, monkeypatch, caplog, limit):
+    # Rank the failing PDF first with a cover scan (limit=1) or by filename (limit=2).
+    broken = _make_pdf(tmp_path / "broken.pdf", "Sparse attention kernels")
+    _make_pdf(tmp_path / "valid.pdf", "Memory management")
+    get_text = pymupdf.Page.get_text
+
+    def read_page(page, *args, **kwargs):
+        if page.number == 1 and Path(page.parent.name) == broken:
+            raise RuntimeError("failed to decode page 2")
+        return get_text(page, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", read_page)
+    peers = load_local_pdf_dir(tmp_path, limit=limit, candidate_text="Sparse attention kernels")
+    assert [peer.paper_id for peer in peers] == ["valid"]
+    assert "broken.pdf: failed to decode page 2" in caplog.text
+
+
 def test_unreadable_peer_still_counts_as_a_shortfall(tmp_path, monkeypatch, capsys):
     draft, refs, _ = _make_10_peer_pool(tmp_path)
     (refs / "peer_00.pdf").write_bytes(b"")
