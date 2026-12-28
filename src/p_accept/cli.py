@@ -1631,6 +1631,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             candidate_text=cand.abstract or cand.raw_text,
             candidate_title=cand.title,
             limit=max(required_k, 10),
+            allow_openalex=auto_fetched,
         )
         violations = list(pool_audit.issues) or [
             f"Only {len(refs)}/{required_k} valid same-field accepted peers available for {args.ref_venue} {prior_yr}."
