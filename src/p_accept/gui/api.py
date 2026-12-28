@@ -332,18 +332,9 @@ def _handle_post_api(handler: Any, ctx: Any, path: str, qs: dict[str, list[str]]
 
 def _handle_post_dynamic(handler: Any, ctx: Any, path: str) -> bool:
     if m := _RE_FILE_PAGE_CHECK.match(path):
-        rec = ctx.files.get_record(_validate_id(m.group(1), "file_id"))
-        body = _read_json_body(handler)
-        venue = body.get("venue")
-        if not isinstance(venue, str) or not venue.strip():
-            raise GuiError(400, "MISSING_FIELD", "venue is required", field="venue")
-        year = body.get("year")
-        limit = body.get("main_page_limit")
-        if year is not None and (isinstance(year, bool) or not isinstance(year, int)):
-            raise GuiError(400, "INVALID_FIELD", "year must be an integer", field="year")
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
-            raise GuiError(400, "INVALID_FIELD", "main_page_limit must be a positive integer", field="main_page_limit")
-        handler.send_json(200, ctx.pdf.page_check(rec["path"], venue=venue.strip(), year=year, main_page_limit=limit))
+        file_id = _validate_id(m.group(1), "file_id")
+        req = EvaluationRequest.from_dict({**_read_json_body(handler), "candidate_id": file_id})
+        handler.send_json(200, ctx.preflight.page_check(req))
         return True
     if m := _RE_FILE_BLIND_PREVIEW.match(path):
         file_id = _validate_id(m.group(1), "file_id")

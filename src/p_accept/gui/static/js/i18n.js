@@ -149,6 +149,7 @@ const DICT = {
     btnPreflight: "Check Protocol",
     btnStartEval: "Start Blind Evaluation",
     preflightOk: "Standard protocol ready.",
+    preflightPageReject: "The main text is too short. Starting the evaluation will produce a rejection report without calling a model.",
     preflightWarn: "Protocol or model deviation requires explicit approval.",
 
     // Amber override modal
@@ -439,6 +440,7 @@ const DICT = {
     btnPreflight: "校验协议",
     btnStartEval: "启动盲审评测",
     preflightOk: "标准协议校验通过。",
+    preflightPageReject: "正文页数不足。启动评审后将直接生成拒稿报告，不会调用模型。",
     preflightWarn: "检测到非标准协议或弱模型偏差，需填写书面理由。",
 
     overrideTitle: "需要协议偏差书面审批",

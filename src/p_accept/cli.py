@@ -259,6 +259,20 @@ def _read_pinned_venue_page_limit(
     return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
+def resolve_evaluation_page_limit(
+    venue: str, year: int | None, *, main_page_limit: int | None = None,
+    refs_dir: Path | None = None, ref_venue: str | None = None,
+) -> int | None:
+    """Use the explicit limit, then the pool's target tag, then eligible venue defaults."""
+    limit = main_page_limit or _read_pinned_venue_page_limit(refs_dir, venue=venue, year=year)
+    if limit is not None:
+        return limit
+    # Same-venue local folders only enforce a limit when Step 1 pinned one.
+    if refs_dir is not None and normalize_venue_name(ref_venue or venue) == normalize_venue_name(venue):
+        return None
+    return lookup_venue_page_limit(venue, year=year)
+
+
 def lookup_venue_accept_rate(venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML) -> float:
     """Resolve historical venue acceptance rate pi_v from configs/venues.yaml."""
     return lookup_venue_params(venue, year=year, venues_yaml=venues_yaml)[0]
@@ -1541,13 +1555,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
     required_k = max(min_k_req, eff_k) if not override_reason else max(3, eff_k)
 
-    explicit_limit = getattr(args, "main_page_limit", None)
-    refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
-    pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
-        refs_dir_hint, venue=args.venue, year=args.year
+    pinned_limit = resolve_evaluation_page_limit(
+        args.venue, args.year, main_page_limit=getattr(args, "main_page_limit", None),
+        refs_dir=Path(args.refs_dir) if args.refs_dir else None, ref_venue=args.ref_venue,
     )
-    if pinned_limit is None and (not args.refs_dir or args.comparison_preset):
-        pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
     if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
         progress.emit_stage("preflight", "failed", f"Main-body pages {cand_main_pages} below limit {pinned_limit - 2}")
