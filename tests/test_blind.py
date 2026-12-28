@@ -19,8 +19,11 @@ from p_accept.blind import (
     audit_blinding,
     blind_paper,
     blind_pdf_file,
+    count_main_body_pages_from_pages,
     create_sealed_pool,
+    extract_pdf_text_geometry_clean,
     render_blind_page_montages,
+    split_body_and_technical_appendix,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -574,3 +577,158 @@ def test_multiline_title_without_metadata_does_not_mask_interior_diagram_labels(
     # "Token Pruning" (2nd title line) MUST remain visible (dark ink), while "Alice Zhang" is masked white
     assert float(arr[int(306 * sy) : int(325 * sy), int(238 * sx) : int(340 * sx)].min()) < 100.0
     assert float(arr[int(341 * sy) : int(360 * sy), int(238 * sx) : int(330 * sx)].mean()) > 235.0
+
+
+@pytest.mark.parametrize(
+    "isbn_snippet",
+    [
+        "In this long line of technical text " + "explaining memory banking behavior " * 10
+        + "ACM ISBN 979-8-4007-1234-5/24/06 appears inline without breaking the sentence.",
+        "Technical discussion mentioning ACM\nISBN 979-8-4007-1234-5 wrapped across a newline boundary.",
+    ],
+)
+def test_acm_isbn_long_line_and_wrapped_newline_are_sanitized(isbn_snippet: str) -> None:
+    raw = RawPaper(
+        paper_id="SYN-ISBN",
+        title="Memory Banking Efficiency Analysis",
+        raw_text=f"Abstract\nWe evaluate banking.\n\n1 Introduction\n{isbn_snippet}\n\n2 Evaluation\nThroughput improves.\n",
+    )
+    bp = blind_paper(raw, "Paper_01", include_title=False, strict=True)
+    passed, findings = audit_blinding(bp.blind_text)
+    assert bp.audit_passed
+    assert passed, f"Unexpected audit findings: {findings}"
+    assert "979-8-4007-1234-5" not in bp.blind_text
+    assert "Throughput improves." in bp.blind_text
+
+
+def test_render_blind_page_montages_wrapped_appendix_a_vs_heading(tmp_path: Path) -> None:
+    def _make_pdf(path: Path, page1_head: str) -> None:
+        doc = pymupdf.open()
+        doc.new_page(width=612, height=792).insert_text((72, 90), "Sparse Routing for Mixtures", fontsize=16)
+        p1 = doc.new_page(width=612, height=792)
+        p1.insert_text((72, 90), page1_head, fontsize=10)
+        p1.draw_rect(pymupdf.Rect(150, 350, 450, 550), fill=(0.1, 0.1, 0.1))
+        doc.new_page(width=612, height=792).draw_rect(pymupdf.Rect(150, 250, 450, 550), fill=(0.1, 0.1, 0.1))
+        doc.save(path)
+        doc.close()
+
+    wrapped_pdf = tmp_path / "wrapped_app.pdf"
+    _make_pdf(wrapped_pdf, "Proofs of all lemmas are deferred to\nAppendix\nA")
+    montages = render_blind_page_montages(wrapped_pdf, tmp_path / "m_wrapped", max_montages=1)
+    assert len(montages) == 1
+    w, h = Image.open(montages[0]).size
+    assert w > h
+
+    heading_pdf = tmp_path / "heading_app.pdf"
+    _make_pdf(heading_pdf, "Appendix\nA Proofs")
+    assert render_blind_page_montages(heading_pdf, tmp_path / "m_heading", max_montages=1) == []
+
+
+@pytest.mark.parametrize("checklist_heading", ["NeurIPS Paper Checklist", "Paper Checklist"])
+def test_paper_checklist_dropped_from_technical_appendix(checklist_heading: str) -> None:
+    intro = "We study sparse neural routing and evaluate latency across hardware accelerators. " * 25
+    raw_text = (
+        "Sparse Routing Study\n\n"
+        "Abstract\nWe propose a sparse routing architecture.\n\n"
+        f"1 Introduction\n{intro}\n\n"
+        "References\n[1] A. Author. Prior Work. 2024.\n\n"
+        "Appendix A: Proofs\nLemma 1 proof details show bounded variance.\n\n"
+        f"{checklist_heading}\n"
+        "1. Claims\nQuestion: Do the main claims match the results?\nAnswer: [Yes]\n"
+    )
+
+    _main_body, tech_app, meta = split_body_and_technical_appendix(raw_text)
+    assert meta["appendix_available"] is True
+    assert "Lemma 1 proof details" in tech_app
+    assert checklist_heading not in tech_app
+    assert "Do the main claims match" not in tech_app
+
+    bp = blind_paper(
+        RawPaper("SYN-CHK", "Sparse Routing Study", raw_text),
+        "Paper_01",
+        max_body_chars=70000,
+        preserve_technical_appendix=True,
+        strict=True,
+    )
+    assert bp.audit_passed
+    assert "Lemma 1 proof details" in bp.blind_text
+    assert checklist_heading not in bp.blind_text
+    assert "Do the main claims match" not in bp.blind_text
+
+
+def test_count_main_body_pages_handles_empty_and_pure_image_pages() -> None:
+    body = "We evaluate the routing kernel with measured throughput and latency bounds. " * 20
+    refs = "References\n[1] A. Author. Prior Work. 2024."
+
+    assert count_main_body_pages_from_pages([]) == 0
+    assert count_main_body_pages_from_pages(["", "   \n", ""]) == 0
+    assert count_main_body_pages_from_pages([body, "", body, refs]) == 3
+    assert count_main_body_pages_from_pages([body, body, refs, "", ""]) == 2
+
+
+def test_blind_pdf_file_rejects_scanned_or_textless_pdfs(tmp_path: Path) -> None:
+    blank_pdf = tmp_path / "blank.pdf"
+    doc = pymupdf.open()
+    doc.new_page(width=612, height=792).draw_rect(pymupdf.Rect(50, 50, 550, 750), fill=(0.2, 0.2, 0.2))
+    doc.save(blank_pdf)
+    doc.close()
+    with pytest.raises(ValueError, match="insufficient extractable text"):
+        blind_pdf_file(blank_pdf)
+
+    sparse_pdf = tmp_path / "sparse_scan.pdf"
+    doc2 = pymupdf.open()
+    doc2.new_page(width=612, height=792).insert_text((72, 120), "Page one header", fontsize=12)
+    doc2.new_page(width=612, height=792).insert_text((72, 120), "Scan artifact", fontsize=12)
+    doc2.save(sparse_pdf)
+    doc2.close()
+    with pytest.raises(ValueError, match="insufficient extractable text"):
+        blind_pdf_file(sparse_pdf)
+
+
+def test_extract_and_blind_pdf_preserve_25_page_appendix_and_skip_blank_joins(tmp_path: Path) -> None:
+    # 1. 25-page PDF: pp. 1-10 body, pp. 11-21 References, pp. 22-25 Technical Appendix
+    pdf_25 = tmp_path / "long_appendix.pdf"
+    doc = pymupdf.open()
+    body_para = "We evaluate our distributed compiler pass with careful ablations across benchmarks. " * 12
+    for pno in range(1, 26):
+        page = doc.new_page(width=612, height=792)
+        if pno == 1:
+            page.insert_text((72, 90), "Distributed Compiler Optimizations", fontsize=16)
+            page.insert_textbox(pymupdf.Rect(72, 140, 540, 700), f"Abstract\nSummary.\n\n1 Introduction\n{body_para}", fontsize=10)
+        elif pno <= 10:
+            page.insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"{pno} Section {pno}\n{body_para}", fontsize=10)
+        elif pno == 11:
+            page.insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"References\n[1] Author {pno}. Reference entry text. 2024.", fontsize=10)
+        elif pno <= 21:
+            page.insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"[{pno}] Author {pno}. Reference entry text. 2024.", fontsize=10)
+        elif pno == 22:
+            page.insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"Appendix A: Extended Proofs\nProof details on page {pno}.", fontsize=10)
+        else:
+            page.insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"Extended lemma marker PAGE_{pno}_PROOF.", fontsize=10)
+    doc.save(pdf_25)
+    doc.close()
+
+    raw = blind_pdf_file(pdf_25, paper_id="LONG25")
+    assert raw.metadata["main_body_pages"] == 10
+    assert "PAGE_25_PROOF" in raw.raw_text
+
+    extracted, _, _ = extract_pdf_text_geometry_clean(pdf_25)
+    assert "PAGE_25_PROOF" in extracted
+
+    _main_body, tech_app, meta = split_body_and_technical_appendix(raw.raw_text)
+    assert meta["appendix_available"] is True
+    assert "PAGE_25_PROOF" in tech_app
+
+    # 2. Pure-image interior page preserves physical page count without blank-line pollution in raw_text
+    pdf_img = tmp_path / "interior_img.pdf"
+    doc_img = pymupdf.open()
+    doc_img.new_page(width=612, height=792).insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"1 Intro\n{body_para}", fontsize=10)
+    doc_img.new_page(width=612, height=792).draw_rect(pymupdf.Rect(100, 100, 500, 600), fill=(0.1, 0.1, 0.1))
+    doc_img.new_page(width=612, height=792).insert_textbox(pymupdf.Rect(72, 90, 540, 700), f"2 Eval\n{body_para}", fontsize=10)
+    doc_img.new_page(width=612, height=792).insert_textbox(pymupdf.Rect(72, 90, 540, 700), "References\n[1] Ref. 2024.", fontsize=10)
+    doc_img.save(pdf_img)
+    doc_img.close()
+
+    raw_img = blind_pdf_file(pdf_img, paper_id="IMG4")
+    assert raw_img.metadata["main_body_pages"] == 3
+    assert "\n\n\n" not in raw_img.raw_text

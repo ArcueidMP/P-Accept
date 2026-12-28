@@ -4,7 +4,7 @@ import traceback
 
 import httpx
 import pytest
-from openai import OpenAI
+from openai import NotFoundError, OpenAI
 
 from p_accept.evaluators.openai_compat import OpenAICompatOfflineEvaluator
 from p_accept.ranking import _validated_stage_c
@@ -48,12 +48,12 @@ def error(status, message, **headers):
     return httpx.Response(status, json={"error": {"message": message}}, headers=headers)
 
 
-def test_gateway_400_retries_same_request_with_backoff(monkeypatch, tmp_path):
+def test_transient_errors_retry_without_exposing_manuscript(monkeypatch, tmp_path):
     progress_file = tmp_path / "events.jsonl"
     monkeypatch.setenv("P_ACCEPT_PROGRESS_FILE", str(progress_file))
     ev, calls = make_evaluator(monkeypatch, [
-        error(400, "Upstream rejected the request.", **{"x-request-id": "trace-123"}),
-        error(400, "Upstream rejected the request."),
+        error(503, "private text", **{"x-request-id": "trace-123"}),
+        error(503, "private text"),
         ('{"charges":[]}', "stop"),
     ])
     delays = []
@@ -62,14 +62,14 @@ def test_gateway_400_retries_same_request_with_backoff(monkeypatch, tmp_path):
         parsed, _ = _validated_stage_c(ev, "stage_c1", "JSON", "private text", 700, validate_v41_prosecutor_payload)
     assert parsed == {"charges": []}
     assert calls[0] == calls[1] == calls[2]
-    assert delays == [10, 40]
+    assert delays == [2, 4]
     events = [json.loads(line) for line in progress_file.read_text().splitlines()]
     assert [e["stage"] for e in events] == ["stage_c1", "stage_c1"]
     assert "trace-123" in events[0]["message"]
     assert "private text" not in str(events)
 
 
-@pytest.mark.parametrize("code", [400, 401, 403, 404, 422])
+@pytest.mark.parametrize("code", [400, 422])
 def test_specific_client_errors_stop_without_reissuing(monkeypatch, code):
     ev, calls = make_evaluator(monkeypatch, [error(code, "Invalid model")])
     with ev._client, pytest.raises(RuntimeError, match=f"HTTP {code}"):
@@ -92,36 +92,58 @@ def test_stage_c_shares_retry_limit_across_http_parse_and_schema(monkeypatch, tm
     ]
 
 
-def test_rate_limit_then_quota_stops_without_echoing_response(monkeypatch):
+@pytest.mark.parametrize("field", ["code", "type"])
+def test_rate_limit_then_quota_stops_without_echoing_response(monkeypatch, field):
     ev, calls = make_evaluator(monkeypatch, [
         error(429, "Rate limited", **{"retry-after": "17"}),
-        httpx.Response(429, json={"error": {"message": "private manuscript", "code": "insufficient_quota"}}),
+        httpx.Response(429, json={"error": {"message": "private manuscript", field: "insufficient_quota"}}),
     ])
     delays = []
     monkeypatch.setattr("p_accept.evaluators.openai_compat.time.sleep", delays.append)
     prompt = "private manuscript"
     with ev._client, pytest.raises(RuntimeError, match="quota exhausted") as err:
         ev.complete_json("JSON", prompt)
-    assert len(calls) == 2 and delays == [17]
+    assert len(calls) == 2 and delays == [15]
     assert "private manuscript" not in "".join(traceback.format_exception(err.value))
 
 
-def test_gateway_error_preserves_safe_diagnostic(monkeypatch):
-    ev, calls = make_evaluator(monkeypatch, [
-        error(400, "Upstream rejected the request.", **{"x-request-id": "trace-last"}) for _ in range(3)
-    ])
-    with ev._client, pytest.raises(RuntimeError, match="HTTP 400.*trace-last.*upstream rejected"):
+@pytest.mark.parametrize("response", [
+    error(400, "Upstream rejected the request.", **{"x-request-id": "trace-last"}),
+    httpx.Response(400, text="Upstream rejected the request.", headers={"x-request-id": "trace-last"}),
+])
+def test_generic_gateway_400_stops_immediately(monkeypatch, response):
+    ev, calls = make_evaluator(monkeypatch, [response])
+    delays = []
+    monkeypatch.setattr("p_accept.evaluators.openai_compat.time.sleep", delays.append)
+    with ev._client, pytest.raises(RuntimeError, match="HTTP 400.*trace-last"):
         ev.complete_json("JSON", "text")
-    assert len(calls) == 3
+    assert len(calls) == 1 and not delays
 
 
-def test_plain_text_gateway_error_replays_original_request(monkeypatch):
-    ev, calls = make_evaluator(monkeypatch, [
-        httpx.Response(400, text="Upstream rejected the request."), ('{"charges":[]}', "stop"),
-    ])
-    with ev._client:
-        _validated_stage_c(ev, "stage_c1", "JSON", "text", 700, validate_v41_prosecutor_payload)
-    assert len(calls) == 2 and calls[0] == calls[1]
+@pytest.mark.parametrize("status, exception", [(400, RuntimeError), (404, NotFoundError)])
+def test_http_diagnostics_keep_identifiers_only(monkeypatch, status, exception):
+    body = {"message": "private manuscript", "code": "model_not_found", "type": "invalid_request_error"}
+    ev, calls = make_evaluator(monkeypatch, [httpx.Response(status, json={"error": body})])
+    with ev._client, pytest.raises(exception, match="code=model_not_found type=invalid_request_error") as err:
+        ev.complete_json("JSON", body["message"])
+    assert "private manuscript" not in "".join(traceback.format_exception(err.value))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("reply, expected", [
+    (("{}", "length"), "finish_reason=length"),
+    (("private text", "stop"), "Invalid JSON"),
+    (('{"wrong":"private text"}', "stop"), "must include 'resolutions'"),
+    (('{"resolutions":[{"charge_id":"Q1","verification_status":"private text"}]}', "stop"),
+     "invalid verification_status"),
+])
+def test_output_diagnostic_is_specific_and_safe(monkeypatch, capsys, reply, expected):
+    ev, calls = make_evaluator(monkeypatch, [reply, reply])
+    with ev._client, pytest.raises(RuntimeError, match=expected) as err:
+        ev.complete_json("JSON", "prompt", retries=2, validate=validate_v41_defender_payload)
+    log = capsys.readouterr().err
+    assert expected in log
+    assert "private text" not in log + str(calls) + "".join(traceback.format_exception(err.value))
 
 
 def test_content_filter_stops_immediately(monkeypatch):

@@ -10,16 +10,85 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
+import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    AuthenticationError,
+    NotFoundError,
+    OpenAI,
+    PermissionDeniedError,
+    RateLimitError,
+)
 
 from p_accept import progress
-from p_accept.evaluators.base import BaseOfflineEvaluator, EvalResponse, extract_json_object
+from p_accept.evaluators.base import (
+    BaseOfflineEvaluator, CheckpointStore, EvalResponse, ResponseSchemaError, extract_json_object,
+)
+
+REASONING_MIN_OUTPUT_TOKENS = 4096
+MAX_RETRY_OUTPUT_TOKENS = 16384
+
+_REASONING_MODEL_RE = re.compile(
+    r"(?:^|[/:_-])(?:o[134](?:$|[-._:])|r1(?:$|[-._:])|gpt-5|gemini-2\.5|gemini-3|deepseek-reasoner|qwq)",
+    re.IGNORECASE,
+)
+_FIXED_TEMPERATURE_MODEL_RE = re.compile(
+    r"(?:^|[/:_-])(?:o[134](?:$|[-._:])|r1(?:$|[-._:])|gpt-5)",
+    re.IGNORECASE,
+)
+
+
+def _is_reasoning_model(model: str) -> bool:
+    """Return True for reasoning/thinking models that spend output tokens before replying."""
+    return bool(_REASONING_MODEL_RE.search(model))
+
+
+def _rejects_custom_temperature(model: str) -> bool:
+    """Return True for models that reject non-default temperature values."""
+    return bool(_FIXED_TEMPERATURE_MODEL_RE.search(model))
+
+
+def _retry_delay_s(attempt: int, exc: Exception) -> float:
+    """Compute bounded retry backoff, honoring numeric Retry-After headers on 429s."""
+    sleep_s = min(2.0 ** (attempt + 1), 15.0)
+    if isinstance(exc, RateLimitError):
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        if headers is not None:
+            raw = headers.get("retry-after") or headers.get("Retry-After")
+            if raw is not None:
+                try:
+                    parsed = float(raw)
+                except (TypeError, ValueError):
+                    parsed = None
+                if parsed is not None and math.isfinite(parsed):
+                    return min(max(parsed, sleep_s), 15.0)
+    return sleep_s
+
+
+def _http_diagnostic(exc: APIStatusError) -> tuple[str, set[str]]:
+    """Report identifiers only. Free-form provider messages can echo the request."""
+    body = exc.body if isinstance(exc.body, dict) else {}
+    reason = f"HTTP {exc.status_code}"
+    tags = set()
+    for name in ("code", "type"):
+        value = body.get(name)
+        if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,64}", value, re.ASCII):
+            tags.add(value)
+            reason += f" {name}={value}"
+    request_id = getattr(exc, "request_id", None)
+    if request_id and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_id):
+        reason += f" (request ID {request_id})"
+    return reason, tags
+
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openrouter": {
@@ -109,6 +178,8 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
         self.timeout = timeout
         self.reasoning_effort = reasoning_effort
         self.use_response_format = use_response_format
+        self._state_lock = threading.Lock()
+        self._send_reasoning = True
 
         cfg = PROVIDER_DEFAULTS.get(provider, {})
         resolved_base = base_url or cfg.get("base_url")
@@ -125,14 +196,24 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
         if provider == "openrouter":
             default_headers["X-Title"] = "P-Accept Offline Evaluator"
 
+        # Disable SDK-level retries so complete_json is the single owner of retry attempts.
         self._client = OpenAI(
             api_key=resolved_key,
             base_url=resolved_base,
             timeout=timeout,
-            default_headers=default_headers or None,
-            # The adapter owns the retry budget, including schema validation.
             max_retries=0,
+            default_headers=default_headers or None,
         )
+        # Keep default-provider checkpoints usable while separating custom deployments of the same model.
+        url = self._client.base_url
+        # raw_path supplies the implicit root slash without decoding escaped paths or changing the query.
+        endpoint = str(url.copy_with(raw_path=url.raw_path))
+        options: list[str] = []
+        if endpoint.removesuffix("/") != cfg.get("base_url", "").removesuffix("/"):
+            options.append(CheckpointStore.make_key("endpoint", endpoint))
+        if reasoning_effort is not None:
+            options.append(CheckpointStore.make_key("reasoning", reasoning_effort))
+        self.cache_options: tuple[str, ...] = tuple(options)
 
     def complete_json(
         self,
@@ -150,13 +231,19 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
         if retries < 1:
             raise ValueError("retries must be positive")
         valid_imgs = [Path(p) for p in (image_paths or []) if Path(p).exists()]
-        send_images = bool(valid_imgs and self.supports_vision)
-        request_max_tokens = max_tokens
+        is_reasoning = _is_reasoning_model(self.model) or self.reasoning_effort is not None
+        effective_max_tokens = (
+            max(max_tokens, REASONING_MIN_OUTPUT_TOKENS) if is_reasoning else max_tokens
+        )
         needs_json_reminder = False
-        use_format = self.use_response_format
-        allow_reasoning = True
         for attempt in range(retries):
             t0 = time.perf_counter()
+            with self._state_lock:
+                use_response_format = self.use_response_format
+                supports_vision = self.supports_vision
+                send_reasoning = self._send_reasoning
+            send_images = bool(valid_imgs and supports_vision)
+            reason = "Invalid completion response"
             try:
                 request_user_prompt = user_prompt
                 if needs_json_reminder:
@@ -170,7 +257,7 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                         request_user_prompt += " Include a charges array with unique charge_id values."
                     elif stage == "stage_c2":
                         request_user_prompt += " Include a resolutions array covering each supplied charge_id exactly once."
-                if send_images and valid_imgs:
+                if send_images:
                     user_content: str | list[dict[str, Any]] = [
                         {"type": "text", "text": request_user_prompt},
                         *[
@@ -197,29 +284,30 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                     ],
                 }
                 # Some reasoning models reject non-default temperature; only pass temperature if compatible
-                if not any(tag in self.model.lower() for tag in ("o1", "o3", "o4", "r1", "gpt-5")):
+                if not _rejects_custom_temperature(self.model):
                     kwargs["temperature"] = temperature
 
-                if use_format:
+                if use_response_format:
                     kwargs["response_format"] = {"type": "json_object"}
 
                 extra_body: dict[str, Any] = {}
                 if self.provider == "openai":
                     # api.openai.com deprecates max_tokens and o-series models reject it. Sent via extra_body
                     # because older openai SDKs allowed by pyproject (>=1.30) have no max_completion_tokens keyword.
-                    extra_body["max_completion_tokens"] = request_max_tokens
+                    extra_body["max_completion_tokens"] = effective_max_tokens
                 else:
-                    kwargs["max_tokens"] = request_max_tokens
+                    kwargs["max_tokens"] = effective_max_tokens
                 if self.provider == "openrouter":
                     # Explicitly disable any OpenRouter web-search plugins
                     extra_body["plugins"] = []
-                    if allow_reasoning and self.reasoning_effort is not None:
-                        extra_body["reasoning"] = {"effort": self.reasoning_effort}
-                    elif allow_reasoning and "gemini-3" in self.model.lower():
-                        # Minimal reasoning avoids thinking-token truncation while staying fast & crisp
-                        extra_body["reasoning"] = {"effort": "minimal"}
-                    elif allow_reasoning and "gpt-5" in self.model.lower():
-                        extra_body["reasoning"] = {"effort": "low"}
+                    if send_reasoning:
+                        if self.reasoning_effort is not None:
+                            extra_body["reasoning"] = {"effort": self.reasoning_effort}
+                        elif "gemini-3" in self.model.lower():
+                            # Minimal reasoning avoids thinking-token truncation while staying fast & crisp
+                            extra_body["reasoning"] = {"effort": "minimal"}
+                        elif "gpt-5" in self.model.lower():
+                            extra_body["reasoning"] = {"effort": "low"}
 
                 if extra_body:
                     kwargs["extra_body"] = extra_body
@@ -227,21 +315,27 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                 resp = self._client.chat.completions.create(**kwargs)
                 latency = time.perf_counter() - t0
                 if not resp.choices:
-                    raise ValueError("No completion choices")
+                    reason = "No completion choices"
+                    raise ValueError(reason)
                 msg = resp.choices[0].message
                 finish_reason = getattr(resp.choices[0], "finish_reason", None)
                 if finish_reason == "content_filter" or getattr(msg, "refusal", None):
                     raise RuntimeError("Provider declined the evaluation request")
                 raw_text = msg.content or ""
                 if finish_reason == "length":
-                    request_max_tokens = min(max_tokens * 4, request_max_tokens * 2)
-                    raise ValueError("Model JSON output was truncated at the output token limit")
+                    effective_max_tokens = max(
+                        effective_max_tokens, min(effective_max_tokens * 2, MAX_RETRY_OUTPUT_TOKENS),
+                    )
+                    reason = "Output truncated (finish_reason=length)"
+                    raise ValueError(reason)
                 usage = resp.usage
                 pt = int(getattr(usage, "prompt_tokens", 0) or 0)
                 ct = int(getattr(usage, "completion_tokens", 0) or 0)
 
+                reason = "Invalid JSON in model output"
                 parsed = extract_json_object(raw_text)
                 if validate is not None:
+                    reason = "Invalid response schema"
                     parsed = validate(parsed)
                 return EvalResponse(
                     model=self.model,
@@ -252,60 +346,45 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
                     completion_tokens=ct,
                     latency_s=round(latency, 3),
                     offline_verified=True,
-                    metadata={"vision_used": bool(send_images and valid_imgs)},
+                    metadata={"vision_used": send_images},
                 )
             except (ValueError, APIStatusError, APIConnectionError) as exc:
-                delay = min(2 ** (attempt + 1), 15)
-                reason = "Connection error"
-                if isinstance(exc, ValueError):
-                    # Never log or replay the previous answer, which can quote the paper.
-                    needs_json_reminder = True
-                    reason = "Incomplete JSON or invalid response schema"
-                elif isinstance(exc, APIStatusError):
+                if isinstance(exc, APIStatusError):
                     status = exc.status_code
-                    reason = f"HTTP {status}"
-                    if getattr(exc, "request_id", None):
-                        reason += f" (request ID {exc.request_id})"
-                    body = exc.body
-                    # Some gateways send plain text, which the SDK omits from str(exc).
-                    message = body.get("message") if isinstance(body, dict) else body
-                    code = body.get("code") if isinstance(body, dict) else None
-                    detail = (message if isinstance(message, str) else str(exc)).lower()
-                    if code in ("insufficient_quota", "billing_hard_limit_reached"):
+                    reason, tags = _http_diagnostic(exc)
+                    if isinstance(exc, (AuthenticationError, PermissionDeniedError, NotFoundError)):
+                        raise type(exc)(reason, response=exc.response, body=None) from None
+                    if tags & {"insufficient_quota", "billing_hard_limit_reached"}:
                         reason += " (quota exhausted)"
                         break
-                    if code in ("content_filter", "content_policy_violation", "context_length_exceeded"):
-                        reason += f" ({code})"
+                    if tags & {"content_filter", "content_policy_violation", "context_length_exceeded"}:
                         break
-                    if status == 400 and self.provider == "custom" and (
-                        detail.strip().rstrip(".") == "upstream rejected the request"
-                    ):
-                        # This gateway error has recovered with the exact same payload.
-                        # Leave the model, paper, images and generation settings unchanged.
-                        reason += " (upstream rejected the request)"
-                        delay = min(10 * 4**attempt, 60)
-                    elif status in (400, 422) and use_format and (
-                        "response_format" in detail or "json_object" in detail
-                    ):
-                        use_format = False
-                        needs_json_reminder = True
-                    elif status in (400, 422) and send_images and any(
-                        token in detail for token in ("image", "vision", "multimodal", "content type")
-                    ):
-                        send_images = False
-                        self.supports_vision = False
-                    elif status in (400, 422) and "reasoning" in extra_body and "reasoning" in detail:
-                        allow_reasoning = False
+                    if status in (400, 422):
+                        message = exc.body.get("message") if isinstance(exc.body, dict) else exc.body
+                        detail = str(message).lower()
+                        with self._state_lock:
+                            if use_response_format and ("response_format" in detail or "json_object" in detail):
+                                self.use_response_format = False
+                                needs_json_reminder = True
+                            elif send_images and any(
+                                tok in detail for tok in ("image", "vision", "multimodal", "content type")
+                            ):
+                                self.supports_vision = False
+                            elif "reasoning" in extra_body and "reasoning" in detail:
+                                self._send_reasoning = False
+                            else:
+                                break
                     elif status not in (408, 409, 429) and status < 500:
                         break
-                    elif status == 429:
-                        retry_after = exc.response.headers.get("retry-after", "")
-                        if retry_after.isdecimal():
-                            if int(retry_after) > 120:
-                                break
-                            delay = max(delay, int(retry_after))
+                elif isinstance(exc, APIConnectionError):
+                    reason = "Connection error"
+                else:
+                    needs_json_reminder = True
+                    if isinstance(exc, ResponseSchemaError):
+                        reason = f"Invalid response schema: {exc.diagnostic}"
                 if attempt + 1 >= retries:
                     break
+                delay = _retry_delay_s(attempt, exc)
                 note = f"{reason}. Retrying {attempt + 2}/{retries} in {delay}s."
                 print(f"[{stage or 'model'}] {note}", file=sys.stderr, flush=True)
                 if stage:

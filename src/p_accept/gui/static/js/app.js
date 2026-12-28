@@ -1009,7 +1009,7 @@ async function attachToJob(jobId) {
   }
 
   state.sseUnsub = subscribeJobEvents(jobId, {
-    onEvent: (ev) => handleJobEvent(ev),
+    onEvent: (ev, evType) => handleJobEvent(ev, evType),
     onError: () => {
       // Browser EventSource auto-reconnects using Last-Event-ID.
     },
@@ -1017,12 +1017,89 @@ async function attachToJob(jobId) {
   renderLive();
 }
 
-function handleJobEvent(ev) {
-  if (!state.activeJob) return;
-  if (ev.snapshot) {
-    state.activeJob = ev.snapshot;
-    if (ev.snapshot.handoff) state.handoff = ev.snapshot.handoff;
+const TERMINAL_JOB_STATES = new Set(["succeeded", "failed", "cancelled"]);
+
+function formatJobError(err) {
+  if (!err) return "";
+  if (typeof err === "string") return err;
+  if (typeof err === "object") return err.message || err.code || "";
+  return String(err);
+}
+
+function computeStagesProgressPct(stages) {
+  const list = normalizeStages(Array.isArray(stages) ? stages : []);
+  if (!list.length) return 0;
+  const done = list.filter((s) => s.state === "completed" || s.state === "skipped").length;
+  return Math.round((done / list.length) * 1000) / 10;
+}
+
+function openJobReportIfNew(reportId) {
+  if (!reportId || state.activeReport?.report_id === reportId) return;
+  openReport(reportId)
+    .then(() => setView("report"))
+    .catch((err) => {
+      showToast(err?.message || "Failed to load report", "error");
+    });
+}
+
+function fetchJobHandoff(jobId) {
+  api.getHandoff(jobId).then((h) => {
+    if (state.activeJob?.job_id === jobId) {
+      state.handoff = h;
+      renderLive();
+    }
+  }).catch((err) => {
+    showToast(err?.message || "Failed to load handoff payload", "error");
+  });
+}
+
+function applyJobSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  state.activeJob = snap;
+  if (Array.isArray(snap.logs_tail) && snap.logs_tail.length && snap.logs_tail.length >= state.jobLogs.length) {
+    state.jobLogs = snap.logs_tail.slice(-300);
+  }
+  if (snap.handoff) state.handoff = snap.handoff;
+  if (snap.state === "awaiting_host" && !state.handoff && snap.job_id) {
+    fetchJobHandoff(snap.job_id);
+  }
+  if (TERMINAL_JOB_STATES.has(snap.state)) {
+    closeEventStream();
+    stopElapsedTicker();
     renderLive();
+    openJobReportIfNew(snap.report_id);
+    return;
+  }
+  renderLive();
+}
+
+function applyStageEvent(ev) {
+  const stages = Array.isArray(state.activeJob.stages) ? state.activeJob.stages.slice() : [];
+  const idx = stages.findIndex((s) => s.id === ev.stage);
+  const prev = idx >= 0 ? stages[idx] : {};
+  const updated = {
+    id: ev.stage,
+    state: ev.state || prev.state || "running",
+    completed: ev.completed ?? prev.completed ?? null,
+    total: ev.total ?? prev.total ?? null,
+    unit: ev.unit || prev.unit || "",
+    message: ev.message || prev.message || "",
+  };
+  if (idx >= 0) stages[idx] = { ...stages[idx], ...updated };
+  else stages.push(updated);
+  state.activeJob.stages = stages;
+  if (ev.state === "running" || !state.activeJob.current_stage) {
+    state.activeJob.current_stage = ev.stage;
+  }
+  if (ev.progress_pct === undefined) {
+    state.activeJob.progress_pct = computeStagesProgressPct(stages);
+  }
+}
+
+function handleJobEvent(ev, evType = "") {
+  if (!ev || !state.activeJob) return;
+  if (evType === "snapshot" || ev.snapshot) {
+    applyJobSnapshot(ev.snapshot || ev);
     return;
   }
   if (ev.kind === "log" && ev.message) {
@@ -1031,45 +1108,35 @@ function handleJobEvent(ev) {
     return;
   }
   if (ev.kind === "stage" && ev.stage) {
-    const stages = Array.isArray(state.activeJob.stages) ? state.activeJob.stages.slice() : [];
-    const idx = stages.findIndex((s) => s.id === ev.stage);
-    const updated = {
-      id: ev.stage,
-      state: ev.state || "running",
-      completed: ev.completed ?? null,
-      total: ev.total ?? null,
-      unit: ev.unit || "",
-      message: ev.message || "",
-    };
-    if (idx >= 0) stages[idx] = { ...stages[idx], ...updated };
-    else stages.push(updated);
-    state.activeJob.stages = stages;
-    state.activeJob.current_stage = ev.stage;
-  }
-  if ((ev.kind === "state" && ev.state) || (ev.kind === "artifact" && ev.state === "succeeded")) {
-    state.activeJob.state = ev.state;
-    if (ev.state === "awaiting_host") {
-      api.getHandoff(state.activeJob.job_id).then((h) => {
-        state.handoff = h;
-        renderLive();
-      }).catch(() => {});
-    }
-    if (ev.state === "succeeded" || ev.state === "failed" || ev.state === "cancelled") {
-      closeEventStream();
-      stopElapsedTicker();
-      api.getJob(state.activeJob.job_id).then(async (snap) => {
-        state.activeJob = snap;
-        renderLive();
-        if (snap.report_id) {
-          await openReport(snap.report_id);
-          setView("report");
-        }
-      }).catch(() => {});
-      return;
-    }
+    applyStageEvent(ev);
   }
   if (ev.progress_pct !== undefined) state.activeJob.progress_pct = ev.progress_pct;
   if (ev.cache_hits !== undefined) state.activeJob.cache_hits = ev.cache_hits;
+  if ((ev.kind === "state" && ev.state) || (ev.kind === "artifact" && ev.state === "succeeded")) {
+    state.activeJob.state = ev.state;
+    if (ev.state === "awaiting_host") {
+      fetchJobHandoff(state.activeJob.job_id);
+    }
+    if (TERMINAL_JOB_STATES.has(ev.state)) {
+      if (ev.state === "failed" && ev.message && !state.activeJob.error) {
+        state.activeJob.error = { message: ev.message };
+      }
+      const targetJobId = state.activeJob.job_id;
+      closeEventStream();
+      stopElapsedTicker();
+      renderLive();
+      api.getJob(targetJobId).then((snap) => {
+        if (state.activeJob?.job_id !== targetJobId) return;
+        state.activeJob = snap;
+        renderLive();
+        openJobReportIfNew(snap.report_id);
+      }).catch((err) => {
+        showToast(err?.message || "Failed to refresh job status", "error");
+        renderLive();
+      });
+      return;
+    }
+  }
   renderLive();
 }
 
@@ -1917,6 +1984,7 @@ function renderLive() {
   const stageNode = document.getElementById("ribbon-stage");
   const dotNode = document.getElementById("ribbon-dot");
   const msgNode = document.getElementById("ribbon-msg");
+  const errorSummary = formatJobError(job?.error).split("\n").pop();
   const progNode = document.getElementById("ribbon-progress");
   const cacheNode = document.getElementById("ribbon-cache");
   const fillNode = document.getElementById("progress-fill");
@@ -1937,7 +2005,7 @@ function renderLive() {
     const curStage = job.current_stage ? stageLabel(job.current_stage) : (stateLabel(job.state));
     stageNode.textContent = curStage;
     const activeStageObj = (job.stages || []).find((s) => s.id === job.current_stage);
-    msgNode.textContent = job.error?.message?.split("\n").pop() || activeStageObj?.message || stateLabel(job.state);
+    msgNode.textContent = errorSummary || activeStageObj?.message || stateLabel(job.state);
     const pct = typeof job.progress_pct === "number" ? Math.round(job.progress_pct) : null;
     progNode.textContent = pct !== null ? `${pct}%` : "…";
     cacheNode.textContent = String(job.cache_hits || 0);
@@ -1961,7 +2029,7 @@ function renderLive() {
   const liveNodes = [];
   if (job.state === "failed") {
     liveNodes.push(el("section", { class: "panel-section" }, [
-      el("div", { class: "banner warn", text: job.error?.message?.split("\n").pop() || t("stateFailed") }),
+      el("div", { class: "banner warn", text: errorSummary || t("stateFailed") }),
       job.can_resume ? el("p", { class: "field-hint", text: t("resumeHint") }) : null,
       job.can_resume ? el("button", {
         id: "btn-resume-job", class: "btn-primary", type: "button", disabled: state.busy.start,

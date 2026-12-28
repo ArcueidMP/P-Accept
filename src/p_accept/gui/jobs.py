@@ -133,16 +133,27 @@ class JobManager:
             self._watchers[job_id] = watcher
             self._runners[job_id] = runner
         self._publish(job_id, {"kind": "state", "state": "running", "stage": "preflight", "message": "Started evaluation"})
+        with self._lock:
+            cancelled_before_start = self._jobs[job_id]["state"] == "cancelled"
+        if cancelled_before_start:
+            watcher.stop()
+            return {"job_id": job_id, "state": "cancelled"}
         try:
             watcher.start()
             runner.start()
-        except OSError as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             watcher.stop()
-            self._mark_failed(job_id, "Could not launch evaluation.", code="LAUNCH_FAILED")
+            detail = f"Failed to start evaluation subprocess: {exc}"
+            self._mark_failed(job_id, detail, code="JOB_START_FAILED")
             if resume_from is not None:
                 with self._lock:
                     previous.pop("resumed_by", None)
-            raise GuiError(500, "LAUNCH_FAILED", "Could not launch evaluation.") from exc
+            raise GuiError(500, "JOB_START_FAILED", detail) from exc
+        with self._lock:
+            cancelled_during_start = self._jobs[job_id]["state"] == "cancelled"
+        if cancelled_during_start:
+            watcher.stop()
+            return {"job_id": job_id, "state": "cancelled"}
         return {"job_id": job_id, "state": "running"}
 
     def get_job(self, job_id: str) -> dict[str, Any]:
@@ -223,12 +234,19 @@ class JobManager:
         for watcher in watchers:
             watcher.stop()
 
+    def _can_watcher_finalize(self, job_id: str) -> bool:
+        # Local subprocess runs finalize in _handle_exit so report.pdf and exit code are authoritative.
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job is not None and job["state"] == "awaiting_host"
+
     def _create_watcher(self, job_id: str, job_paths: dict[str, Path]) -> JobWatcher:
         return JobWatcher(
             job_paths,
             on_event=lambda ev: self._handle_progress_event(job_id, ev),
             on_cache_count=lambda count: self._handle_cache_count(job_id, count),
             on_report_ready=lambda path: self._finalize_from_report(job_id, path),
+            can_finalize_report=lambda: self._can_watcher_finalize(job_id),
         )
 
     def _handle_progress_event(self, job_id: str, ev: dict[str, Any]) -> None:
@@ -259,13 +277,18 @@ class JobManager:
                     entry["message"] = str(ev["message"])
                 if state in {"running", "failed"}:
                     job["current_stage"] = stage_id
-        self._publish(job_id, ev)
+            pct = _compute_progress_pct(job["stages"])
+            cache_hits = int(job["cache_hits"])
+        self._publish(job_id, {**ev, "progress_pct": pct, "cache_hits": cache_hits})
 
     def _handle_cache_count(self, job_id: str, count: int) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is not None:
-                job["cache_hits"] = count
+            if job is None:
+                return
+            job["cache_hits"] = count
+            pct = _compute_progress_pct(job["stages"])
+        self._publish(job_id, {"kind": "stage", "cache_hits": count, "progress_pct": pct})
 
     def _handle_log_line(self, job_id: str, line: str) -> None:
         with self._lock:
@@ -297,12 +320,13 @@ class JobManager:
             watcher = self._watchers.get(job_id)
 
         if rc == 0:
+            if watcher is not None:
+                watcher.stop()
+                watcher.flush_progress()
             if paths["report_json"].is_file():
                 self._finalize_from_report(job_id, paths["report_json"])
             else:
                 self._mark_failed(job_id, "CLI exited 0 but report.json was not written.")
-            if watcher is not None:
-                watcher.stop()
             return
 
         if rc == EXIT_SUBAGENT_PENDING:
@@ -326,15 +350,11 @@ class JobManager:
             })
             return
 
-        err_code = "PROTOCOL_BLOCKED" if rc == 2 else "EVAL_FAILED"
-        tail = "\n".join(output_text.splitlines()[-20:]).strip()
         if watcher is not None:
             watcher.stop()
-            # The process can fail between watcher polls, e.g. a fast HTTP 400.
-            try:
-                watcher.poll_once()
-            except OSError:
-                pass  # A locked progress file must not leave a failed job running.
+            watcher.flush_progress()
+        err_code = "PROTOCOL_BLOCKED" if rc == 2 else "EVAL_FAILED"
+        tail = "\n".join(output_text.splitlines()[-20:]).strip()
         self._mark_failed(job_id, tail or f"p-accept exited with code {rc}", code=err_code)
 
     def _finalize_from_report(self, job_id: str, report_json: Path) -> None:
@@ -407,10 +427,14 @@ def _can_resume(job: dict[str, Any]) -> bool:
     return path.is_file() and not path.is_symlink() and path.stat().st_size > 0
 
 
+def _compute_progress_pct(stages: dict[str, dict[str, Any]]) -> float:
+    done = sum(1 for entry in stages.values() if entry["state"] in {"completed", "skipped"})
+    return round(100.0 * done / max(len(stages), 1), 1)
+
+
 def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
     stages = [dict(job["stages"][sid]) for sid in STAGE_IDS]
-    done = sum(1 for s in stages if s["state"] in {"completed", "skipped"})
-    pct = round(100.0 * done / max(len(stages), 1), 1)
+    pct = _compute_progress_pct(job["stages"])
     elapsed = round(max(0.0, time.monotonic() - float(job["started_mono"])), 2)
     return {
         "job_id": job["job_id"],

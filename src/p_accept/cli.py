@@ -57,6 +57,7 @@ from p_accept.evaluators import (
     resolve_evaluator_spec,
     submit_subagent_results,
 )
+from p_accept.evaluators.base import effective_vision_support
 from p_accept.evaluators.cli_adapters import CODEX_REASONING_EFFORTS
 from p_accept.fetchers import (
     extract_candidate_topic_query,
@@ -466,6 +467,10 @@ def cmd_blind(args: argparse.Namespace) -> int:
     return 0
 
 
+class _ResumeCacheMiss(RuntimeError):
+    """A required Stage A/B result is unavailable during Stage C recovery."""
+
+
 class _CheckpointOnlyEvaluator(BaseOfflineEvaluator):
     """Preserve cache identity and capabilities, but never reissue Stage A/B calls."""
 
@@ -476,9 +481,9 @@ class _CheckpointOnlyEvaluator(BaseOfflineEvaluator):
         self.supports_vision = source.supports_vision
 
     def complete_json(self, *args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError(
+        raise _ResumeCacheMiss(
             "Stage C resume stopped before inference: Stage A/B cache does not match. "
-            "Check the original manuscript, reference pool and model."
+            "Check the original manuscript, reference pool, model and endpoint."
         )
 
 
@@ -639,6 +644,22 @@ class _SanityGateBlocked(Exception):
         super().__init__(sanity.get("summary") or "Sanity check failed")
 
 
+def _build_evaluators_by_spec(
+    models_to_run: list[str],
+    codex_reasoning_effort: str | None = None,
+) -> dict[str, BaseOfflineEvaluator]:
+    """Instantiate one evaluator per unique model spec so runtime capability flags persist."""
+    evaluators_by_spec: dict[str, BaseOfflineEvaluator] = {}
+    for m_spec in models_to_run:
+        if m_spec in evaluators_by_spec:
+            continue
+        if codex_reasoning_effort and m_spec.lower().startswith(("codex:", "codex-cli:")):
+            evaluators_by_spec[m_spec] = create_evaluator(m_spec, reasoning_effort=codex_reasoning_effort)
+        else:
+            evaluators_by_spec[m_spec] = create_evaluator(m_spec)
+    return evaluators_by_spec
+
+
 def _run_blind_cohort_pipeline(
     *,
     cand: RawPaper,
@@ -664,6 +685,7 @@ def _run_blind_cohort_pipeline(
     resume_stage_c: bool = False,
     codex_reasoning_effort: str | None = None,
     token_mode: str = DEFAULT_TOKEN_MODE,
+    evaluators_by_spec: dict[str, BaseOfflineEvaluator] | None = None,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -674,18 +696,12 @@ def _run_blind_cohort_pipeline(
     _rng_blind = _secrets.SystemRandom()
     _rng_blind.shuffle(all_raw_items)
 
-    evaluators_by_spec: dict[str, BaseOfflineEvaluator] = {}
-    for m_spec in models_to_run:
-        if m_spec in evaluators_by_spec:
-            continue
-        if codex_reasoning_effort and m_spec.lower().startswith(("codex:", "codex-cli:")):
-            evaluators_by_spec[m_spec] = create_evaluator(m_spec, reasoning_effort=codex_reasoning_effort)
-        else:
-            evaluators_by_spec[m_spec] = create_evaluator(m_spec)
+    if evaluators_by_spec is None:
+        evaluators_by_spec = _build_evaluators_by_spec(models_to_run, codex_reasoning_effort)
 
     want_vision = use_vision and cand_path.suffix.lower() == ".pdf"
     eff_vision = want_vision and any(
-        getattr(ev, "supports_vision", True) for ev in evaluators_by_spec.values()
+        [effective_vision_support(ev, ckpt) for ev in evaluators_by_spec.values()]
     )
     if want_vision and not eff_vision:
         print(
@@ -780,6 +796,9 @@ def _run_blind_cohort_pipeline(
         per_model_results: list[tuple[str, TechnicalDossier, Any]] = []
         primary_ref_dossiers: list[TechnicalDossier] = []
         for m_spec in models_to_run:
+            evaluator = evaluators_by_spec[m_spec]
+            if resume_stage_c:
+                evaluator = _CheckpointOnlyEvaluator(evaluator)
             c_dos, r_dossiers, r_res = _run_single_model_stages(
                 m_spec,
                 cand,
@@ -794,8 +813,7 @@ def _run_blind_cohort_pipeline(
                 workers=workers,
                 ckpt=ckpt,
                 independent_dims=use_indep,
-                evaluator=(_CheckpointOnlyEvaluator(evaluators_by_spec[m_spec]) if resume_stage_c
-                           else evaluators_by_spec[m_spec]),
+                evaluator=evaluator,
                 visibility_by_pid=visibility_by_pid,
                 dim_perm_limits=dim_perm_limits,
             )
@@ -971,6 +989,7 @@ def _run_stage2_oral_cohort(
     workers: int,
     ckpt: CheckpointStore | None,
     recency_offset: float = 0.0,
+    evaluators_by_spec: dict[str, BaseOfflineEvaluator] | None = None,
 ) -> dict[str, Any]:
     """Run parallel Stage-2 top-tier cohort standing when Stage 1 reaches Accept or Strong Accept.
 
@@ -1073,6 +1092,7 @@ def _run_stage2_oral_cohort(
             strict_pairwise=True,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
             token_mode=token_mode,
+            evaluators_by_spec=evaluators_by_spec,
         )
     except SubagentTasksPending:
         raise
@@ -1440,6 +1460,27 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
     return requested_year
 
 
+def _check_report_output(output: Path, source: Path) -> None:
+    """Reject aliases of an input, including symlinks and hard links."""
+    target = output.resolve()
+    if target.is_file() and source.is_file() and target.samefile(source):
+        raise ValueError(f"Report output {output} would overwrite {source}. Choose a different --out path.")
+
+
+def _evaluation_output_paths(args: argparse.Namespace, cand_path: Path) -> tuple[Path, Path, Path | None]:
+    """Use the same set of report paths for preflight and writing."""
+    out = Path(getattr(args, "out", None) or f"{cand_path.stem}_p_accept_report.pdf")
+    md_out = out.with_suffix(".md") if out.suffix.lower() in {".pdf", ".json"} else out
+    json_out = md_out.with_suffix(".json")
+    pdf_out = None
+    if not getattr(args, "no_pdf", False):
+        pdf_out = out if out.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+    for path in (md_out, json_out, pdf_out):
+        if path is not None:
+            _check_report_output(path, cand_path)
+    return md_out, json_out, pdf_out
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     try:
         args = _resolve_reference_args(args)
@@ -1518,6 +1559,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     eff_permutations = _resolve_permutations(args, token_mode)
 
     cand_path = Path(args.candidate)
+    try:
+        md_out, _, _ = _evaluation_output_paths(args, cand_path)
+    except ValueError as exc:
+        progress.emit_stage("preflight", "failed", str(exc))
+        print(exc, file=sys.stderr)
+        return 2
     cand = _load_candidate(cand_path)
     ref_selection = getattr(args, "ref_selection", "topic_matched")
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
@@ -1659,11 +1706,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         total=len(refs),
         unit="peers",
     )
-    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
     subagent_dir = (
         Path(args.subagent_dir)
         if getattr(args, "subagent_dir", None)
-        else (out_raw.parent / ".p_accept_subagent")
+        else (md_out.parent / ".p_accept_subagent")
     )
 
     primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
@@ -1746,6 +1792,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "strict_gate": True,
         "weak_override": bool(weak_override_reason),
     }
+    evaluators_by_spec = _build_evaluators_by_spec(
+        models_to_run, getattr(args, "codex_reasoning_effort", None)
+    )
     try:
         primary_dossier, primary_rank, per_model_results, pairwise_res = _run_blind_cohort_pipeline(
             cand=cand,
@@ -1771,9 +1820,14 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             resume_stage_c=resume_stage_c,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
             token_mode=token_mode,
+            evaluators_by_spec=evaluators_by_spec,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
+    except _ResumeCacheMiss as exc:
+        progress.emit_stage("stage_a", "failed", str(exc))
+        print(str(exc), file=sys.stderr)
+        return 2
     except _SanityGateBlocked as blocked_exc:
         print(
             format_protocol_block_error(
@@ -1887,6 +1941,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             workers=workers,
             ckpt=ckpt,
             recency_offset=recency_offset,
+            evaluators_by_spec=evaluators_by_spec,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1963,11 +2018,12 @@ def _write_evaluation_outputs(
     payload: dict[str, Any],
 ) -> int:
     """Write Markdown, JSON, and optional Dashboard PDF outputs for an evaluation result."""
-    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
-    out_raw.parent.mkdir(parents=True, exist_ok=True)
-    md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
-    json_out = md_out.with_suffix(".json")
-    pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+    try:
+        md_out, json_out, pdf_out = _evaluation_output_paths(args, cand_path)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    md_out.parent.mkdir(parents=True, exist_ok=True)
 
     ref_venue = getattr(args, "ref_venue", None) or args.venue
     payload["ref_venue"] = ref_venue
@@ -1984,15 +2040,17 @@ def _write_evaluation_outputs(
             "proxies. Official award and presentation designations are pending.\n"
         )
 
+    pdf_lang = str(getattr(args, "lang", "en") or "en")
     md_out.write_text(report_md, encoding="utf-8")
+    # Signal PDF rendering before report.json appears so awaiting_host watchers do not finalize early.
+    if pdf_out is not None:
+        progress.emit_stage("pdf_render", "running", f"Rendering dashboard PDF ({pdf_lang})")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     saved_msg = f"Saved report to {md_out} and JSON to {json_out}"
-    if not getattr(args, "no_pdf", False):
+    if pdf_out is not None:
         from p_accept.pdf_report import render_report_pdf
 
-        pdf_lang = str(getattr(args, "lang", "en") or "en")
-        progress.emit_stage("pdf_render", "running", f"Rendering dashboard PDF ({pdf_lang})")
         engine = render_report_pdf(payload, pdf_out, lang=pdf_lang)
         saved_msg += f" and PDF ({engine}, {pdf_lang}) to {pdf_out}"
         progress.emit_stage("pdf_render", "completed", f"Rendered PDF ({engine}, {pdf_lang})")
@@ -2264,6 +2322,18 @@ def cmd_render_pdf(args: argparse.Namespace) -> int:
     if args.title:
         payload["candidate_title"] = args.title
     out_pdf = Path(args.out) if args.out else in_path.with_suffix(".pdf")
+    try:
+        _check_report_output(out_pdf, in_path)
+        candidate = payload.get("candidate")
+        if isinstance(candidate, str) and candidate:
+            source = Path(candidate)
+            _check_report_output(out_pdf, source)
+            # A same-named file in the working directory must not mask the archived manuscript.
+            if not source.is_absolute():
+                _check_report_output(out_pdf, in_path.parent / source)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     engine = render_report_pdf(payload, out_pdf, engine=args.engine, lang=args.lang)
     print(f"Rendered editorial PDF ({engine}, {args.lang}) -> {out_pdf} ({out_pdf.stat().st_size / 1024:.1f} KB)")
     return 0
