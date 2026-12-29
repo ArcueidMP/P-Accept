@@ -17,10 +17,10 @@ from p_accept.blind import (
     RawPaper,
     blind_paper,
     blind_pdf_file,
-    count_main_body_pages_from_pages,
     render_blind_page_montages,
 )
 from p_accept.gui.contracts import GuiError
+from p_accept.gui.pdf import main_body_page_count
 from p_accept.gui.security import SecurityPolicy
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -46,14 +46,13 @@ _CHUNK_SIZE = 64 * 1024
 def _quick_pdf_stats(path: Path) -> tuple[int | None, int | None]:
     if path.suffix.lower() != ".pdf" or not path.is_file():
         return None, None
+    pages = None
     try:
         with pymupdf.open(str(path)) as doc:
             pages = len(doc)
-            texts = [doc[i].get_text("text") or "" for i in range(pages)]
-        main_body = count_main_body_pages_from_pages(texts) if texts else 0
-        return pages, (main_body if main_body > 0 else pages)
+        return pages, main_body_page_count(path)
     except (RuntimeError, ValueError, OSError):
-        return None, None
+        return pages, None
 
 
 class FileRegistry:

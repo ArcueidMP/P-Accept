@@ -497,6 +497,76 @@ def test_preflight_standard_nonstandard_and_weak_model_gate(gui_env: dict[str, A
     assert weak_ok["requires_weak_override"] is False
 
 
+def test_page_checks_match_evaluate_with_local_and_preset_pools(gui_env, monkeypatch):
+    from p_accept import cli
+    from p_accept.gui.contracts import EvaluationRequest
+    from p_accept.gui.jobs import _make_job_paths
+    from p_accept.gui.runner import build_evaluate_argv
+
+    client = gui_env["client"]
+    files = gui_env["ctx"].files
+    cand_id = gui_env["ctx"].prefill["candidate_id"]  # 5 main-body pages + references
+    refs = gui_env["cwd"] / "refs"
+    refs.mkdir()
+    local = {"refs_id": files.register_path(refs, role="refs_dir")["id"]}
+    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *a, **kw: [])
+    monkeypatch.setattr(cli, "fetch_venue_references", lambda **kw: pytest.fail("unexpected download"))
+
+    def check(options, limit, status):
+        fields = {"venue": "ICML", "year": 2026, **options}
+        request = {"candidate_id": cand_id, "model": "codex:gpt-6.2-sol", **fields}
+        code, page = client.post_json(f"/api/files/{cand_id}/page-check", fields)
+        assert code == 200
+        code, preflight = client.post_json("/api/preflight-check", request)
+        assert code == 200 and page == preflight["page_check"]
+        assert page["limit"] == preflight["venue_info"]["main_body_page_limit"] == limit
+        assert page["main_body_pages"] == 5 and page["status"] == status
+
+        paths = _make_job_paths(gui_env["workspace"] / status)
+        argv = build_evaluate_argv(EvaluationRequest.from_dict(request), files=files, job_paths=paths)
+        # A page rejection writes a report. Otherwise the empty local pool stops the run.
+        rc = cli.main([*argv, "--no-pdf"])
+        assert page["will_reject"] is (status == "reject")
+        if page["will_reject"]:
+            assert rc == 0
+            result = json.loads(paths["report_json"].read_text(encoding="utf-8"))["calibration"]
+            assert result["page_limit_rejected"] and result["main_body_page_limit"] == limit
+        else:
+            assert rc == 2 and not paths["report_json"].exists()
+
+    check({}, 8, "reject")
+    check(local, None, "no_limit")
+    check({**local, "ref_venue": "ICLR", "ref_year": 2025}, 8, "reject")
+    cli._pin_venue_page_limit(refs, "ICML", 2025, 7)
+    check(local, 7, "ok")  # exactly limit - 2
+    check({**local, "main_page_limit": 9}, 9, "reject")
+    cli._pin_venue_page_limit(refs, "ICML", 2027, 10)
+    check(local, None, "no_limit")
+
+
+def test_page_check_ignores_running_header_like_evaluate(gui_env):
+    from p_accept.cli import _load_candidate
+
+    path = gui_env["cwd"] / "header.pdf"
+    with pymupdf.open() as doc:
+        for i in range(6):
+            page = doc.new_page()
+            if i == 4:
+                page.insert_text((70, 30), "References")
+            page.insert_text((72, 110), f"Section {i + 1}. We evaluate a separate dataset and discuss the evidence in detail.")
+        doc.save(path)
+    rec = gui_env["ctx"].files.register_path(path, role="candidate")
+    code, page = gui_env["client"].post_json(f"/api/files/{rec['id']}/page-check", {"venue": "ICML", "year": 2026})
+    assert code == 200
+    assert page["main_body_pages"] == rec["main_body_pages"] == _load_candidate(path).metadata["main_body_pages"] == 6
+    assert page["status"] == "ok" and not page["will_reject"]
+
+    # The same registered path may be replaced with a revised draft.
+    _make_academic_pdf(gui_env["cwd"] / "revision.pdf", pages=6).replace(path)
+    code, page = gui_env["client"].post_json(f"/api/files/{rec['id']}/page-check", {"venue": "ICML", "year": 2026})
+    assert code == 200 and page["main_body_pages"] == 5 and page["will_reject"]
+
+
 def test_peers_search_page_check_and_blind_preview(gui_env: dict[str, Any]) -> None:
     client: _GuiClient = gui_env["client"]
     _, cfg = client.get_json("/api/config")
