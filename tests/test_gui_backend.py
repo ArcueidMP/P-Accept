@@ -543,6 +543,48 @@ def test_peers_search_page_check_and_blind_preview(gui_env: dict[str, Any]) -> N
 # ---------------------------------------------------------------------------
 
 
+def test_upload_preserves_unicode_names_and_validates_suffix_before_truncation(gui_env: dict[str, Any]) -> None:
+    client = gui_env["client"]
+    for name, expected in (("初稿.md", "初稿.md"), ("x" * 160 + ".md", "x" * 137 + ".md")):
+        body = "# 论文草稿".encode()
+        status, _, data = client.request("POST", "/api/files/upload?" + urlencode({"filename": name}), body=body)
+        assert status == 201
+        rec = json.loads(data)
+        assert rec["name"] == expected
+        assert rec["ext"] == ".md"
+        assert client.request("GET", f"/api/files/{rec['id']}/content")[2] == body
+
+    # Truncating the stem must never turn an unsupported final extension into an allowed one.
+    query = urlencode({"filename": "x" * 136 + ".pdf.exe"})
+    assert client.request("POST", "/api/files/upload?" + query, body=b"invalid")[0] == 415
+
+
+def test_reference_uploads_do_not_overwrite_colliding_names(gui_env: dict[str, Any]) -> None:
+    client = gui_env["client"]
+    pool_id = ""
+    uploads = {}
+    for i, name in enumerate(("ICML论文一.pdf", "ICML论文二.pdf", "参考.PDF", "参考.PDF"), 1):
+        raw = _make_academic_pdf(gui_env["tmp_path"] / f"paper{i}.pdf", title=f"Paper {i}").read_bytes()
+        query = urlencode({"filename": name, "role": "ref", "pool_id": pool_id})
+        status, _, data = client.request("POST", "/api/files/upload?" + query, body=raw)
+        assert status == 201
+        result = json.loads(data)
+        pool_id = result["pool_id"]
+        assert result["pdf_count"] == i
+        assert result["file"]["name"] == Path(name).with_suffix(".pdf").name
+        uploads[result["file"]["id"]] = raw
+
+    # Retrying the same upload must not inflate the pool.
+    status, _, data = client.request("POST", "/api/files/upload?" + query, body=raw)
+    assert status == 201
+    retry = json.loads(data)
+    assert retry["pdf_count"] == 4
+    assert retry["file"]["id"] == result["file"]["id"]
+    assert len(uploads) == 4
+    for file_id, raw in uploads.items():
+        assert client.request("GET", f"/api/files/{file_id}/content")[2] == raw
+
+
 def test_upload_range_stream_page_render_and_lru_bounds(gui_env: dict[str, Any]) -> None:
     client: _GuiClient = gui_env["client"]
     tmp_path: Path = gui_env["tmp_path"]
