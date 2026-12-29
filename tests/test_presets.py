@@ -226,6 +226,52 @@ def test_preset_suggestions_and_complete_download_are_local_first(tmp_path, cata
     assert fetch_open_access_peers("nips", 2025, tmp_path, k=1) == [tmp_path / "graph.pdf"]
 
 
+@pytest.mark.parametrize("venue, year, has_suggestion", [
+    ("CustomVenue", 2026, False),
+    ("NeurIPS", 2023, False),  # the earliest bundled catalog is newer than the requested pool
+    ("NeurIPS", 2026, True),
+])
+def test_local_pool_shortfall_only_suggests_bundled_peers(
+    tmp_path, catalog, monkeypatch, capsys, venue, year, has_suggestion,
+):
+    _, write = catalog
+    write([{"title": "Graph clustering", "doi": "10.1234/graph"}])
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    draft = tmp_path / "draft.md"
+    draft.write_text("# Sparse Graph Partitioning\n\nGraph clustering.", encoding="utf-8")
+
+    def offline(*args, **kwargs):
+        pytest.fail("Local reference checks must not query OpenAlex for suggestions")
+
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    assert main([
+        "evaluate", "--candidate", str(draft), "--refs-dir", str(refs),
+        "--venue", venue, "--year", str(year),
+    ]) == 2
+    assert "Only 0/10" in capsys.readouterr().err
+    suggestions = refs / "SUGGESTED_PAPERS_TO_DOWNLOAD.md"
+    assert suggestions.exists() == has_suggestion
+    if has_suggestion:
+        assert "10.1234/graph" in suggestions.read_text(encoding="utf-8")
+
+
+def test_auto_fetch_shortfall_keeps_openalex_suggestions(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("p_accept.cli.fetch_venue_references", lambda **kwargs: [])
+
+    def request(req, timeout):
+        if "/sources?" in req.full_url:
+            return io.BytesIO(b'{"results":[{"id":"S1"}]}')
+        return io.BytesIO(b'{"results":[{"title":"Graph clustering","doi":"10.1234/graph"}]}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", request)
+    (tmp_path / "draft.md").write_text("# Sparse Graph Partitioning", encoding="utf-8")
+    assert main(["evaluate", "--candidate", "draft.md", "--venue", "CustomVenue", "--year", "2026"]) == 2
+    suggestions = tmp_path / "refs_CustomVenue_2025" / "SUGGESTED_PAPERS_TO_DOWNLOAD.md"
+    assert "10.1234/graph" in suggestions.read_text(encoding="utf-8")
+
+
 def test_preset_download_tops_up_from_fallbacks_without_duplicates(tmp_path, catalog, monkeypatch):
     _, write = catalog
     write([{"id": "graph", "title": "Graph clustering", "arxiv_id": "2501.00001"}])

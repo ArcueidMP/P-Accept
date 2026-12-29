@@ -424,8 +424,9 @@ def suggest_same_field_papers(
     limit: int = 10,
     candidate_title: str = "",
     venues_yaml: Path | None = None,
+    allow_openalex: bool = True,
 ) -> list[dict[str, Any]]:
-    """Suggest same-field papers from a preset, or from OpenAlex when unavailable."""
+    """Suggest same-field papers from a preset, optionally falling back to OpenAlex."""
     preset, matches = search_preset_peers(
         candidate_text or topic, venue, ref_year=year, top_k=limit, candidate_title=candidate_title
     )
@@ -442,6 +443,9 @@ def suggest_same_field_papers(
             }
             for paper in matches
         ]
+    # A local pool shortfall must not send draft-derived keywords to OpenAlex.
+    if not allow_openalex:
+        return []
     headers = {"User-Agent": "P-Accept/0.2.5 (mailto:p-accept-research@users.noreply.github.com)"}
     full_name, src_id = _resolve_primary_openalex_source(venue, headers=headers, venues_yaml=venues_yaml)
     q = topic.strip()
